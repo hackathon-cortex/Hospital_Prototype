@@ -54,3 +54,15 @@
 table tbody tr:hover > td {
   background-color: hsl(var(--heroui-default-50));
 }
+
+/* Print-friendly clinical documents */
+@media print {
+  aside,
+  header[data-app-header],
+  .no-print {
+    display: none !important;
+  }
+  main {
+    overflow: visible !important;
+  }
+}

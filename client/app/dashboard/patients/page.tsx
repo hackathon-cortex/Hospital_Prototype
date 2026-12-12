@@ -1,1463 +1,735 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { Suspense, useMemo, useState } from "react";
 import {
+  Avatar,
+  Button,
   Card,
   CardBody,
-  Button,
+  Checkbox,
   Input,
-  Table,
-  TableHeader,
-  TableColumn,
-  TableBody,
-  TableRow,
-  TableCell,
-  Pagination,
   Modal,
-  ModalContent,
-  ModalHeader,
   ModalBody,
+  ModalContent,
   ModalFooter,
-  useDisclosure,
+  ModalHeader,
+  Pagination,
   Select,
   SelectItem,
+  Table,
+  TableBody,
+  TableCell,
+  TableColumn,
+  TableHeader,
+  TableRow,
+  Textarea,
+  Tooltip,
+  useDisclosure,
 } from "@heroui/react";
-import { DatePicker } from "@heroui/date-picker";
-import { parseDate } from "@internationalized/date";
-import { Edit, Trash2, Plus, Search, ChevronDown, Eye } from "lucide-react";
-import { useAuth } from "@/contexts/AuthContext";
-import { useI18n } from "@/contexts/I18nContext";
-import { useRouter, useSearchParams } from "next/navigation";
-import { patientsAPI } from "@/lib/api";
-import { Patient } from "@/types";
-import { formatDate, getPermissionLevel, toDateString } from "@/lib/utils";
+import {
+  AlertTriangle,
+  CalendarPlus,
+  Download,
+  Edit,
+  Eye,
+  HeartPulse,
+  Phone,
+  Plus,
+  ShieldCheck,
+  Users,
+} from "lucide-react";
+import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 
-import DataSummary from "@/components/DataSummary";
-export default function PatientsPage() {
-  const { user, can, canWrite } = useAuth();
-  const { t } = useI18n();
+import {
+  EmptyState,
+  FilterDropdown,
+  MetricCard,
+  PageHeader,
+  SearchInput,
+  StatusBadge,
+} from "@/components/ui";
+import { useAuth } from "@/contexts/AuthContext";
+import { type DemoPatient, saasActions, useSaasStore } from "@/lib/saasStore";
+import { formatDate } from "@/lib/utils";
+
+const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"];
+const PAGE_SIZE = 8;
+
+function calcAge(dob: string): number {
+  if (!dob) return 0;
+  const birth = new Date(dob);
+  const today = new Date();
+  let age = today.getFullYear() - birth.getFullYear();
+  const m = today.getMonth() - birth.getMonth();
+
+  if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) {
+    age -= 1;
+  }
+
+  return Math.max(0, age);
+}
+
+function PatientsDirectoryContent() {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const [patients, setPatients] = useState<Patient[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState("");
-
-  // Advanced filters
-  const [showFilters, setShowFilters] = useState(false);
-  const [filters, setFilters] = useState({
-    gender: "",
-    bloodType: "",
-    ageRange: { min: "", max: "" },
-    hasAllergies: "",
-    hasInsurance: "",
-    city: "",
-    sortBy: "name",
-    sortOrder: "asc",
-  });
-
-  // Yaş hesaplama fonksiyonu
-  const calculateAge = (dateOfBirth: string): number => {
-    if (!dateOfBirth || dateOfBirth === "") return 0;
-
-    try {
-      const today = new Date();
-      const birthDate = new Date(dateOfBirth);
-
-      // Geçersiz tarih kontrolü
-      if (isNaN(birthDate.getTime())) return 0;
-
-      // Gelecek tarih kontrolü
-      if (birthDate > today) return 0;
-
-      let age = today.getFullYear() - birthDate.getFullYear();
-      const monthDiff = today.getMonth() - birthDate.getMonth();
-
-      if (
-        monthDiff < 0 ||
-        (monthDiff === 0 && today.getDate() < birthDate.getDate())
-      ) {
-        age--;
-      }
-
-      return Math.max(0, age);
-    } catch (error) {
-      console.error("Error calculating age:", error);
-      return 0;
-    }
-  };
-
-  // Cinsiyet çevirme fonksiyonu
-  const translateGender = (gender: string): string => {
-    if (!gender) return t("patients.not_specified");
-
-    const genderLower = gender.toLowerCase().trim();
-    switch (genderLower) {
-      case "male":
-      case "erkek":
-        return t("patients.male");
-      case "female":
-      case "kadın":
-        return t("patients.female");
-      case "other":
-      case "diğer":
-        return t("patients.other");
-      default:
-        return gender; // Eğer tanımlanmamış bir değerse olduğu gibi döndür
-    }
-  };
-
-  const [currentPage, setCurrentPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [totalPatientsCount, setTotalPatientsCount] = useState(0);
-  const [filteredCount, setFilteredCount] = useState(0);
-  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
+  const { canWrite } = useAuth();
+  const store = useSaasStore();
   const { isOpen, onOpen, onClose } = useDisclosure();
-  const [isAddMode, setIsAddMode] = useState(false);
 
-  // Delete confirmation modal
-  const {
-    isOpen: isDeleteOpen,
-    onOpen: onDeleteOpen,
-    onClose: onDeleteClose,
-  } = useDisclosure();
-  const [patientToDelete, setPatientToDelete] = useState<Patient | null>(null);
+  const [search, setSearch] = useState("");
+  const [genderFilter, setGenderFilter] = useState("ALL");
+  const [bloodFilter, setBloodFilter] = useState("ALL");
+  const [allergyFilter, setAllergyFilter] = useState("ALL");
+  const [page, setPage] = useState(1);
 
-  // View patient details modal
-  const {
-    isOpen: isViewOpen,
-    onOpen: onViewOpen,
-    onClose: onViewClose,
-  } = useDisclosure();
-  const [patientToView, setPatientToView] = useState<Patient | null>(null);
-
-  // Form state for adding/editing patients
-  const [formData, setFormData] = useState({
-    first_name: "",
-    last_name: "",
-    tc_number: "",
-    date_of_birth: "",
-    gender: "",
+  const [editingPatient, setEditingPatient] = useState<DemoPatient | null>(null);
+  const [form, setForm] = useState({
+    firstName: "",
+    lastName: "",
+    dateOfBirth: "1990-01-15",
+    gender: "Male" as "Male" | "Female" | "Other",
     phone: "",
     email: "",
     address: "",
-    emergency_contact_name: "",
-    emergency_contact_phone: "",
-    blood_type: "",
-    insurance_info: "",
+    emergencyContactName: "",
+    emergencyContactPhone: "",
+    bloodType: "O+",
+    allergiesText: "",
+    initialCondition: "",
+    initialYear: String(new Date().getFullYear()),
+    consentAccepted: true,
   });
 
-  useEffect(() => {
-    loadPatients();
-  }, [currentPage, filters]);
+  const canModify = canWrite("patients");
 
-  // Debounce search
-  useEffect(() => {
-    const timeoutId = setTimeout(() => {
-      if (currentPage === 1) {
-        loadPatients();
-      } else {
-        setCurrentPage(1); // This will trigger loadPatients via the other useEffect
-      }
-    }, 500);
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
 
-    return () => clearTimeout(timeoutId);
-  }, [searchTerm]);
+    return store.patients.filter((p) => {
+      const fullName = `${p.firstName} ${p.lastName}`.toLowerCase();
+      const matchesQ =
+        !q ||
+        fullName.includes(q) ||
+        p.patientCode.toLowerCase().includes(q) ||
+        p.phone.toLowerCase().includes(q) ||
+        p.email.toLowerCase().includes(q);
+      const matchesGender = genderFilter === "ALL" || p.gender === genderFilter;
+      const matchesBlood = bloodFilter === "ALL" || p.bloodType === bloodFilter;
+      const matchesAllergy =
+        allergyFilter === "ALL" ||
+        (allergyFilter === "YES" && p.allergies.length > 0) ||
+        (allergyFilter === "NONE" && p.allergies.length === 0);
 
-  // Calculate if we have active filters
-  const hasActiveFilters = React.useMemo(() => {
-    return (
-      filters.gender !== "" ||
-      filters.bloodType !== "" ||
-      filters.ageRange.min !== "" ||
-      filters.ageRange.max !== "" ||
-      filters.hasAllergies !== "" ||
-      filters.hasInsurance !== "" ||
-      filters.city !== ""
-    );
-  }, [filters]);
-
-  // Reset to page 1 when filters change (but not on initial load)
-  const [isInitialLoad, setIsInitialLoad] = React.useState(true);
-
-  useEffect(() => {
-    if (!isInitialLoad && hasActiveFilters) {
-      setCurrentPage(1);
-    }
-    if (isInitialLoad) {
-      setIsInitialLoad(false);
-    }
-  }, [filters, hasActiveFilters, isInitialLoad]);
-
-  // Reset filters function
-  const resetFilters = () => {
-    setFilters({
-      gender: "",
-      bloodType: "",
-      ageRange: { min: "", max: "" },
-      hasAllergies: "",
-      hasInsurance: "",
-      city: "",
-      sortBy: "name",
-      sortOrder: "asc",
+      return matchesQ && matchesGender && matchesBlood && matchesAllergy;
     });
-    setSearchTerm("");
-  };
+  }, [store.patients, search, genderFilter, bloodFilter, allergyFilter]);
 
-  // Common Turkish cities for filter dropdown
-  const availableCities = [
-    "İstanbul",
-    "Ankara",
-    "İzmir",
-    "Bursa",
-    "Antalya",
-    "Adana",
-    "Konya",
-    "Şanlıurfa",
-    "Gaziantep",
-    "Kocaeli",
-    "Mersin",
-    "Diyarbakır",
-    "Hatay",
-    "Manisa",
-    "Kayseri",
-    "Samsun",
-    "Balıkesir",
-    "Kahramanmaraş",
-    "Van",
-    "Aydın",
-    "Denizli",
-    "Sakarya",
-    "Muğla",
-    "Eskişehir",
-    "Tekirdağ",
-    "Trabzon",
-    "Elazığ",
-    "Malatya",
-    "Erzurum",
-    "Sivas",
-  ];
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paged = useMemo(
+    () => filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filtered, safePage]
+  );
 
-  // Since we're doing server-side filtering, we don't need client-side filtering
-  const filteredPatients = patients;
+  const stats = useMemo(() => {
+    const total = store.patients.length;
+    const withAllergies = store.patients.filter((p) => p.allergies.length > 0).length;
+    const consented = store.patients.filter((p) =>
+      p.consents.some((c) => c.accepted)
+    ).length;
+    const monthPrefix = new Date().toISOString().slice(0, 7);
+    const thisMonth = store.patients.filter((p) => p.createdAt.startsWith(monthPrefix)).length;
 
-  // Reset to page 1 when filters change and we have active filters
-  React.useEffect(() => {
-    if (hasActiveFilters && currentPage > totalPages && totalPages > 0) {
-      setCurrentPage(1);
-    }
-  }, [hasActiveFilters, totalPages, currentPage]);
+    return { total, withAllergies, consented, thisMonth };
+  }, [store.patients]);
 
-  // Handle URL action parameter (e.g., from Quick Actions)
-  useEffect(() => {
-    const action = searchParams.get("action");
-    if (action === "new") {
-      handleAddPatient();
-      // Clear the URL parameter
-      router.replace("/dashboard/patients");
-    }
-  }, [searchParams]);
-
-  const loadPatients = async () => {
-    setLoading(true);
-    try {
-      // Build query parameters including filters
-      const queryParams: any = {
-        page: currentPage,
-        limit: 10,
-        search: searchTerm,
-        sortBy: filters.sortBy,
-        sortOrder: filters.sortOrder,
-      };
-
-      // Add filters to query params
-      if (filters.gender) queryParams.gender = filters.gender;
-      if (filters.bloodType) queryParams.bloodType = filters.bloodType;
-      if (filters.ageRange.min) queryParams.minAge = filters.ageRange.min;
-      if (filters.ageRange.max) queryParams.maxAge = filters.ageRange.max;
-      if (filters.hasAllergies) queryParams.hasAllergies = filters.hasAllergies;
-      if (filters.hasInsurance) queryParams.hasInsurance = filters.hasInsurance;
-      if (filters.city) queryParams.city = filters.city;
-
-      const response = await patientsAPI.getAll(queryParams);
-
-      // API now returns { patients: [...], pagination: {...} }
-      if (response.data.patients) {
-        console.log("Patients data:", response.data.patients);
-        setPatients(response.data.patients);
-        setTotalPages(response.data.pagination?.totalPages || 1);
-        setTotalPatientsCount(
-          response.data.pagination?.totalPatientsCount || 0
-        );
-        setFilteredCount(response.data.pagination?.totalItems || 0);
-      } else {
-        // Fallback for old API structure
-        console.log("Fallback patients data:", response.data);
-        setPatients(response.data);
-        setTotalPages(Math.ceil(response.data.length / 10));
-        setTotalPatientsCount(response.data.length);
-        setFilteredCount(response.data.length);
-      }
-    } catch (error) {
-      console.error("Failed to load patients:", error);
-      toast.error(t("patients.loading_patients"));
-      setPatients([]);
-      setTotalPages(1);
-      setTotalPatientsCount(0);
-      setFilteredCount(0);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleAddPatient = () => {
-    setIsAddMode(true);
-    setSelectedPatient(null);
-    setFormData({
-      first_name: "",
-      last_name: "",
-      tc_number: "",
-      date_of_birth: "",
-      gender: "",
+  const openAddModal = () => {
+    setEditingPatient(null);
+    setForm({
+      firstName: "",
+      lastName: "",
+      dateOfBirth: "1992-05-12",
+      gender: "Male",
       phone: "",
       email: "",
       address: "",
-      emergency_contact_name: "",
-      emergency_contact_phone: "",
-      blood_type: "",
-      insurance_info: "",
+      emergencyContactName: "",
+      emergencyContactPhone: "",
+      bloodType: "O+",
+      allergiesText: "",
+      initialCondition: "",
+      initialYear: String(new Date().getFullYear()),
+      consentAccepted: true,
     });
     onOpen();
   };
 
-  const handleEditPatient = (patient: Patient) => {
-    setIsAddMode(false);
-    setSelectedPatient(patient);
-    setFormData({
-      first_name: patient.first_name || "",
-      last_name: patient.last_name || "",
-      tc_number: patient.tc_number || "",
-      date_of_birth: patient.date_of_birth || "",
-      gender: patient.gender || "",
-      phone: patient.phone || "",
-      email: patient.email || "",
-      address: patient.address || "",
-      emergency_contact_name: patient.emergency_contact_name || "",
-      emergency_contact_phone: patient.emergency_contact_phone || "",
-      blood_type: patient.blood_type || "",
-      insurance_info: patient.insurance_info || "",
+  const openEditModal = (patient: DemoPatient) => {
+    setEditingPatient(patient);
+    setForm({
+      firstName: patient.firstName,
+      lastName: patient.lastName,
+      dateOfBirth: patient.dateOfBirth,
+      gender: patient.gender,
+      phone: patient.phone,
+      email: patient.email,
+      address: patient.address,
+      emergencyContactName: patient.emergencyContactName,
+      emergencyContactPhone: patient.emergencyContactPhone,
+      bloodType: patient.bloodType,
+      allergiesText: patient.allergies.join(", "),
+      initialCondition: "",
+      initialYear: String(new Date().getFullYear()),
+      consentAccepted: patient.consents.some((c) => c.accepted),
     });
     onOpen();
   };
 
-  const handleSubmit = async () => {
-    // Form validasyonu
-    if (!formData.first_name?.trim()) {
-      toast.error(t("patients.first_name_required"));
+  const handleSubmit = () => {
+    if (!form.firstName.trim() || !form.lastName.trim()) {
+      toast.error("First name and last name are required.");
+
+      return;
+    }
+    if (!form.dateOfBirth) {
+      toast.error("Date of birth is required.");
+
+      return;
+    }
+    if (new Date(form.dateOfBirth) > new Date()) {
+      toast.error("Date of birth cannot be in the future.");
+
+      return;
+    }
+    if (!form.phone.trim() || form.phone.trim().length < 7) {
+      toast.error("Please enter a valid contact phone number.");
+
+      return;
+    }
+    if (form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+      toast.error("Please enter a valid email address.");
+
       return;
     }
 
-    if (!formData.last_name?.trim()) {
-      toast.error(t("patients.last_name_required"));
-      return;
-    }
+    const allergies = form.allergiesText
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
 
-    if (!formData.tc_number?.trim()) {
-      toast.error(t("patients.tc_number_required"));
-      return;
-    }
-
-    // TC kimlik numarası validasyonu
-    const tcNumber = formData.tc_number.trim();
-    if (!/^\d{11}$/.test(tcNumber)) {
-      toast.error(t("patients.tc_number_invalid"));
-      return;
-    }
-
-    if (!formData.phone?.trim()) {
-      toast.error(t("patients.phone_required"));
-      return;
-    }
-
-    if (!formData.date_of_birth) {
-      toast.error(t("patients.date_of_birth_required"));
-      return;
-    }
-
-    // Doğum tarihi validasyonu
-    const birthDate = new Date(formData.date_of_birth);
-    const today = new Date();
-    if (birthDate > today) {
-      toast.error(t("patients.future_date_error"));
-      return;
-    }
-
-    // Email validasyonu (eğer girilmişse)
-    if (formData.email && formData.email.trim()) {
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(formData.email.trim())) {
-        toast.error(t("patients.invalid_email"));
-        return;
-      }
-    }
-
-    try {
-      // Veriyi temizle
-      const cleanedData = {
-        ...formData,
-        first_name: formData.first_name.trim(),
-        last_name: formData.last_name.trim(),
-        tc_number: formData.tc_number.trim(),
-        phone: formData.phone.trim(),
-        email: formData.email?.trim() || "",
-        gender: formData.gender || "",
-        address: formData.address?.trim() || "",
-        emergency_contact_name: formData.emergency_contact_name?.trim() || "",
-        emergency_contact_phone: formData.emergency_contact_phone?.trim() || "",
-        blood_type: formData.blood_type || "",
-        insurance_info: formData.insurance_info?.trim() || "",
-      };
-
-      if (isAddMode) {
-        await patientsAPI.create(cleanedData);
-        toast.success(t("patients.patient_added"));
-      } else {
-        await patientsAPI.update(selectedPatient!.patient_id ?? '', cleanedData);
-        toast.success(t("patients.patient_updated"));
-      }
+    if (editingPatient) {
+      saasActions.updatePatient(editingPatient.id, {
+        firstName: form.firstName.trim(),
+        lastName: form.lastName.trim(),
+        dateOfBirth: form.dateOfBirth,
+        gender: form.gender,
+        phone: form.phone.trim(),
+        email: form.email.trim(),
+        address: form.address.trim(),
+        emergencyContactName: form.emergencyContactName.trim(),
+        emergencyContactPhone: form.emergencyContactPhone.trim(),
+        bloodType: form.bloodType,
+        allergies,
+      });
+      toast.success(`Updated patient profile (${editingPatient.patientCode}).`);
       onClose();
-      loadPatients();
-    } catch (error) {
-      console.error("Failed to save patient:", error);
-      toast.error(t("common.error_saving"));
+
+      return;
     }
+
+    const created = saasActions.addPatient({
+      firstName: form.firstName.trim(),
+      lastName: form.lastName.trim(),
+      dateOfBirth: form.dateOfBirth,
+      gender: form.gender,
+      phone: form.phone.trim(),
+      email: form.email.trim() || `${form.firstName.trim().toLowerCase()}@patient.demo`,
+      address: form.address.trim() || "Central Metro District",
+      emergencyContactName: form.emergencyContactName.trim() || "Primary Family Contact",
+      emergencyContactPhone: form.emergencyContactPhone.trim() || form.phone.trim(),
+      bloodType: form.bloodType,
+      allergies,
+      branchId: store.currentBranchId,
+      medicalHistory: form.initialCondition.trim()
+        ? [
+            {
+              id: `mh-${Date.now()}`,
+              condition: form.initialCondition.trim(),
+              diagnosedYear: form.initialYear.trim() || String(new Date().getFullYear()),
+              notes: "Recorded at registration",
+            },
+          ]
+        : [],
+      consents: [
+        {
+          id: `c-${Date.now()}`,
+          type: "Outpatient Treatment & Data Consent",
+          accepted: form.consentAccepted,
+          updatedAt: new Date().toISOString().slice(0, 10),
+        },
+      ],
+    });
+
+    toast.success(`Registered ${created.firstName} ${created.lastName} (${created.patientCode}).`);
+    setPage(1);
+    onClose();
   };
 
-  // opening a patient takes you to their full file; the quick-look dialog below stays as a fallback
-  const handleViewPatient = (patient: Patient) => {
-    const id = patient.patient_id || (patient as any)._id;
+  const handleExportCsv = () => {
+    const header = "Patient ID,First Name,Last Name,Gender,DOB,Blood Group,Phone,Email,Allergies,Registered";
+    const rows = filtered.map((p) =>
+      [
+        p.patientCode,
+        p.firstName,
+        p.lastName,
+        p.gender,
+        p.dateOfBirth,
+        p.bloodType,
+        `"${p.phone}"`,
+        p.email,
+        `"${p.allergies.join("; ")}"`,
+        p.createdAt,
+      ].join(",")
+    );
+    const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
 
-    if (id) router.push(`/dashboard/patients/${id}`);
-    else {
-      setPatientToView(patient);
-      onViewOpen();
-    }
+    link.href = url;
+    link.download = `patient-directory-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    toast.success("Exported demo patient directory CSV.");
   };
-
-  const handleDeletePatient = (patient: Patient) => {
-    setPatientToDelete(patient);
-    onDeleteOpen();
-  };
-
-  const confirmDeletePatient = async () => {
-    if (!patientToDelete) return;
-
-    try {
-      await patientsAPI.delete(
-        patientToDelete.patient_id || patientToDelete.id!.toString()
-      );
-      toast.success(t("patients.patient_deleted"));
-      loadPatients();
-      onDeleteClose();
-      setPatientToDelete(null);
-    } catch (error) {
-      console.error("Failed to delete patient:", error);
-      toast.error(t("common.error_saving"));
-    }
-  };
-
-  const renderCell = (patient: Patient, columnKey: string) => {
-    switch (columnKey) {
-      case "name":
-        const firstName = patient.first_name?.trim() || "";
-        const lastName = patient.last_name?.trim() || "";
-        const fullName = `${firstName} ${lastName}`.trim();
-        const tcNumber = patient.tc_number?.trim() || "";
-        return (
-          <button
-            className="text-left transition-colors hover:text-primary"
-            type="button"
-            onClick={() => handleViewPatient(patient)}
-          >
-            <p className="font-medium">
-              {fullName || t("patients.not_specified")}
-            </p>
-            <p className="text-sm text-foreground-500">
-              TC: {tcNumber || t("patients.not_specified")}
-            </p>
-          </button>
-        );
-      case "contact":
-        const phone = patient.phone?.trim();
-        const email = patient.email?.trim();
-        return (
-          <div>
-            <p className="font-medium">
-              {phone ? (
-                <a
-                  href={`tel:${phone}`}
-                  className="text-blue-600 hover:text-blue-800"
-               >
-                  {phone}
-                </a>
-              ) : (
-                <span className="text-gray-400">{t("patients.no_phone")}</span>
-              )}
-            </p>
-            <p className="text-sm text-gray-500">
-              {email ? (
-                <a
-                  href={`mailto:${email}`}
-                  className="text-blue-600 hover:text-blue-800"
-               >
-                  {email}
-                </a>
-              ) : (
-                <span className="text-gray-400">{t("patients.no_email")}</span>
-              )}
-            </p>
-          </div>
-        );
-      case "details":
-        const age = patient.date_of_birth
-          ? calculateAge(patient.date_of_birth)
-          : patient.age && patient.age > 0
-            ? patient.age
-            : null;
-
-        const gender = translateGender(patient.gender || "");
-        const ageText =
-          age && age > 0
-            ? `${age} ${t("patients.years_old")}`
-            : t("patients.age_not_available");
-        const bloodType =
-          patient.blood_type?.trim() || t("patients.not_specified");
-
-        return (
-          <div>
-            <p className="font-medium">
-              {gender}, {ageText}
-            </p>
-            <p className="text-sm text-gray-500">
-              {t("patients.blood_type")}: {bloodType}
-            </p>
-          </div>
-        );
-      case "created":
-        // Debug log
-        console.log(
-          "Patient created_at:",
-          patient.created_at,
-          "Updated_at:",
-          patient.updated_at
-        );
-
-        // Try multiple date fields
-        const dateToUse = patient.created_at || patient.updated_at;
-
-        if (!dateToUse) {
-          return (
-            <span className="text-gray-400 text-sm">
-              {t("patients.recently_added")}
-            </span>
-          );
-        }
-
-        try {
-          const formattedDate = formatDate(dateToUse);
-          if (formattedDate === "Invalid Date") {
-            return (
-              <span className="text-gray-400 text-sm">
-                {t("patients.recently_added")}
-              </span>
-            );
-          }
-          return (
-            <span className="text-sm text-gray-700 dark:text-gray-300">
-              {formattedDate}
-            </span>
-          );
-        } catch (error) {
-          console.error(
-            "Date formatting error:",
-            error,
-            "Raw date:",
-            dateToUse
-          );
-          return (
-            <span className="text-gray-400 text-sm">
-              {t("patients.recently_added")}
-            </span>
-          );
-        }
-      case "actions":
-        return (
-          <div className="flex gap-2">
-            <Button isIconOnly
-              size="sm"
-              color="secondary"
-              variant="light"
-              onPress={() => handleViewPatient(patient)}
-           >
-              <Eye size={16} />
-            </Button>
-            <Button isIconOnly
-              size="sm"
-              color="primary"
-              variant="light"
-              onPress={() => handleEditPatient(patient)}
-           >
-              <Edit size={16} />
-            </Button>
-            {canWrite('patients') &&
-              (patient.patient_id || patient.id) && (
-                <Button isIconOnly
-                  size="sm"
-                  color="danger"
-                  variant="light"
-                  onPress={() => handleDeletePatient(patient)}
-               >
-                  <Trash2 size={16} />
-                </Button>
-              )}
-          </div>
-        );
-      default:
-        return patient[columnKey as keyof Patient];
-    }
-  };
-
-  const columns = [
-    { key: "name", label: t("patients.patient_name") },
-    { key: "contact", label: t("patients.contact_info") },
-    { key: "details", label: t("patients.details") },
-    { key: "created", label: t("patients.registered") },
-    { key: "actions", label: t("patients.actions") },
-  ];
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            {t("patients.title")}
-          </h1>
-          <p className="text-sm text-foreground-500 mt-1">
-            {t("patients.subtitle")}
-          </p>
-        </div>
-        <Button color="primary" onPress={handleAddPatient}>
-          <Plus className="mr-2" size={20} />
-          {t("patients.add_patient")}
-        </Button>
+      <PageHeader
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              startContent={<Download className="h-4 w-4" />}
+              variant="bordered"
+              onPress={handleExportCsv}
+            >
+              Export CSV
+            </Button>
+            {canModify && (
+              <Button
+                color="primary"
+                size="sm"
+                startContent={<Plus className="h-4 w-4" />}
+                onPress={openAddModal}
+              >
+                Register Patient
+              </Button>
+            )}
+          </div>
+        }
+        badge={`${filtered.length} records`}
+        breadcrumbs={[
+          { label: "Dashboard", href: "/dashboard" },
+          { label: "Patient Management" },
+        ]}
+        subtitle="Master patient index, clinical risk flags, consent tracking, and longitudinal records (Fictional Demo Data)."
+        title="Patient Directory"
+      />
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <MetricCard
+          icon={<Users size={16} />}
+          label="Total Registered Patients"
+          subtitle="Active demo master index"
+          tone="primary"
+          value={stats.total}
+        />
+        <MetricCard
+          icon={<AlertTriangle size={16} />}
+          label="Patients with Allergies"
+          subtitle="Clinical warning flagged"
+          tone="warning"
+          value={stats.withAllergies}
+        />
+        <MetricCard
+          icon={<ShieldCheck size={16} />}
+          label="Signed Consents"
+          subtitle="HIPAA/treatment forms on file"
+          tone="success"
+          value={stats.consented}
+        />
+        <MetricCard
+          icon={<HeartPulse size={16} />}
+          label="New This Month"
+          subtitle="Added in current cycle"
+          tone="default"
+          value={stats.thisMonth}
+        />
       </div>
 
-      <DataSummary entity="patients" loading={loading} />
-
-      {/* Search and Filters */}
-      <Card>
-        <CardBody className="p-6">
-          {/* Search Bar */}
-          <div className="flex flex-col sm:flex-row gap-4 mb-4">
-            <Input
-              placeholder={t("patients.search_placeholder")}
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="flex-1"
-              startContent={<Search size={16} />}
-              isClearable
-              onClear={() => setSearchTerm("")}
+      {/* Filters Bar */}
+      <Card className="border border-default-200 shadow-none">
+        <CardBody className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-1 flex-wrap items-center gap-3">
+            <SearchInput
+              className="w-full sm:w-80"
+              placeholder="Search patient ID, name, phone, or email..."
+              value={search}
+              onValueChange={(v) => {
+                setSearch(v);
+                setPage(1);
+              }}
             />
-            <div className="flex gap-2">
-              <Button
-                variant="flat"
-                onPress={() => setShowFilters(!showFilters)}
-                color={showFilters ? "primary" : "default"}
-             >
-                <ChevronDown
-                  className={`mr-2 transition-transform ${showFilters ? "rotate-180" : ""}`}
-                  size={16}
-                />
-                {t("patients.advanced_filters")}
-              </Button>
-              <Button
-                variant="flat"
-                color="warning"
-                onPress={resetFilters}
-                isDisabled={!searchTerm && !hasActiveFilters}
-             >
-                {t("patients.reset_filters")}
-              </Button>
-            </div>
+            <FilterDropdown
+              label="Gender"
+              options={[
+                { value: "ALL", label: "All Genders" },
+                { value: "Male", label: "Male" },
+                { value: "Female", label: "Female" },
+                { value: "Other", label: "Other" },
+              ]}
+              value={genderFilter}
+              onChange={(v) => {
+                setGenderFilter(v);
+                setPage(1);
+              }}
+            />
+            <FilterDropdown
+              label="Blood Group"
+              options={[
+                { value: "ALL", label: "All Blood Groups" },
+                ...BLOOD_GROUPS.map((bg) => ({ value: bg, label: bg })),
+              ]}
+              value={bloodFilter}
+              onChange={(v) => {
+                setBloodFilter(v);
+                setPage(1);
+              }}
+            />
+            <FilterDropdown
+              label="Allergies"
+              options={[
+                { value: "ALL", label: "All Allergy Status" },
+                { value: "YES", label: "Has Known Allergies" },
+                { value: "NONE", label: "No Known Allergies" },
+              ]}
+              value={allergyFilter}
+              onChange={(v) => {
+                setAllergyFilter(v);
+                setPage(1);
+              }}
+            />
           </div>
-
-          {/* Advanced Filters */}
-          {showFilters && (
-            <div className="border-t pt-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                {/* Gender Filter */}
-                <Select
-                  label={t("patients.gender")}
-                  placeholder={t("patients.all_genders")}
-                  selectedKeys={filters.gender ? [filters.gender] : []}
-                  onSelectionChange={(keys) => {
-                    const selectedKey = Array.from(keys)[0] as string;
-                    setFilters((prev) => ({
-                      ...prev,
-                      gender: selectedKey || "",
-                    }));
-                  }}
-                  size="sm"
-               >
-                  <SelectItem key="Male">{t("patients.male")}</SelectItem>
-                  <SelectItem key="Female">{t("patients.female")}</SelectItem>
-                  <SelectItem key="Other">{t("patients.other")}</SelectItem>
-                </Select>
-
-                {/* Blood Type Filter */}
-                <Select
-                  label={t("patients.blood_type")}
-                  placeholder={t("patients.all_blood_types")}
-                  selectedKeys={filters.bloodType ? [filters.bloodType] : []}
-                  onSelectionChange={(keys) => {
-                    const selectedKey = Array.from(keys)[0] as string;
-                    setFilters((prev) => ({
-                      ...prev,
-                      bloodType: selectedKey || "",
-                    }));
-                  }}
-                  size="sm"
-               >
-                  <SelectItem key="A+">A+</SelectItem>
-                  <SelectItem key="A-">A-</SelectItem>
-                  <SelectItem key="B+">B+</SelectItem>
-                  <SelectItem key="B-">B-</SelectItem>
-                  <SelectItem key="AB+">AB+</SelectItem>
-                  <SelectItem key="AB-">AB-</SelectItem>
-                  <SelectItem key="O+">O+</SelectItem>
-                  <SelectItem key="O-">O-</SelectItem>
-                </Select>
-
-                {/* Age Range */}
-                <div className="flex gap-2">
-                  <Input
-                    label={t("patients.min_age")}
-                    placeholder="18"
-                    type="number"
-                    value={filters.ageRange.min}
-                    onChange={(e) =>
-                      setFilters((prev) => ({
-                        ...prev,
-                        ageRange: { ...prev.ageRange, min: e.target.value },
-                      }))
-                    }
-                    size="sm"
-                    min="0"
-                    max="150"
-                  />
-                  <Input
-                    label={t("patients.max_age")}
-                    placeholder="85"
-                    type="number"
-                    value={filters.ageRange.max}
-                    onChange={(e) =>
-                      setFilters((prev) => ({
-                        ...prev,
-                        ageRange: { ...prev.ageRange, max: e.target.value },
-                      }))
-                    }
-                    size="sm"
-                    min="0"
-                    max="150"
-                  />
-                </div>
-
-                {/* Has Allergies */}
-                <Select
-                  label={t("patients.allergies")}
-                  placeholder={t("patients.all_patients")}
-                  selectedKeys={
-                    filters.hasAllergies ? [filters.hasAllergies] : []
-                  }
-                  onSelectionChange={(keys) => {
-                    const selectedKey = Array.from(keys)[0] as string;
-                    setFilters((prev) => ({
-                      ...prev,
-                      hasAllergies: selectedKey || "",
-                    }));
-                  }}
-                  size="sm"
-               >
-                  <SelectItem key="yes">
-                    {t("patients.has_allergies")}
-                  </SelectItem>
-                  <SelectItem key="no">{t("patients.no_allergies")}</SelectItem>
-                </Select>
-
-                {/* Has Insurance */}
-                <Select
-                  label={t("patients.insurance_info")}
-                  placeholder={t("patients.all_patients")}
-                  selectedKeys={
-                    filters.hasInsurance ? [filters.hasInsurance] : []
-                  }
-                  onSelectionChange={(keys) => {
-                    const selectedKey = Array.from(keys)[0] as string;
-                    setFilters((prev) => ({
-                      ...prev,
-                      hasInsurance: selectedKey || "",
-                    }));
-                  }}
-                  size="sm"
-               >
-                  <SelectItem key="yes">
-                    {t("patients.has_insurance")}
-                  </SelectItem>
-                  <SelectItem key="no">{t("patients.no_insurance")}</SelectItem>
-                </Select>
-
-                {/* City Filter */}
-                <Select
-                  label={t("patients.city")}
-                  placeholder={t("patients.all_cities")}
-                  selectedKeys={filters.city ? [filters.city] : []}
-                  onSelectionChange={(keys) => {
-                    const selectedKey = Array.from(keys)[0] as string;
-                    setFilters((prev) => ({
-                      ...prev,
-                      city: selectedKey || "",
-                    }));
-                  }}
-                  size="sm"
-               >
-                  {availableCities.map((city) => (
-                    <SelectItem key={city}>
-                      {city}
-                    </SelectItem>
-                  ))}
-                </Select>
-
-                {/* Sort By */}
-                <Select
-                  label={t("patients.sort_by")}
-                  selectedKeys={[filters.sortBy]}
-                  onSelectionChange={(keys) => {
-                    const selectedKey = Array.from(keys)[0] as string;
-                    setFilters((prev) => ({ ...prev, sortBy: selectedKey }));
-                  }}
-                  size="sm"
-               >
-                  <SelectItem key="name">{t("patients.name")}</SelectItem>
-                  <SelectItem key="age">{t("patients.age")}</SelectItem>
-                  <SelectItem key="created">
-                    {t("patients.registration_date")}
-                  </SelectItem>
-                  <SelectItem key="gender">{t("patients.gender")}</SelectItem>
-                </Select>
-
-                {/* Sort Order */}
-                <Select
-                  label={t("patients.sort_order")}
-                  selectedKeys={[filters.sortOrder]}
-                  onSelectionChange={(keys) => {
-                    const selectedKey = Array.from(keys)[0] as string;
-                    setFilters((prev) => ({ ...prev, sortOrder: selectedKey }));
-                  }}
-                  size="sm"
-               >
-                  <SelectItem key="asc">{t("patients.ascending")}</SelectItem>
-                  <SelectItem key="desc">{t("patients.descending")}</SelectItem>
-                </Select>
-              </div>
-
-              {/* Filter Summary */}
-              <div className="mt-4 flex flex-wrap gap-2">
-                {Object.entries(filters).map(([key, value]) => {
-                  if (
-                    !value ||
-                    (typeof value === "object" &&
-                      Object.values(value).every((v) => !v))
-                  )
-                    return null;
-
-                  let displayValue: string = typeof value === "string" ? value : "";
-                  if (key === "ageRange" && typeof value === "object" && (value.min || value.max)) {
-                    displayValue = `${value.min || "0"}-${value.max || "∞"} ${t("patients.years_old")}`;
-                  } else if (key === "hasAllergies") {
-                    displayValue =
-                      value === "yes"
-                        ? t("patients.has_allergies")
-                        : t("patients.no_allergies");
-                  } else if (key === "hasInsurance") {
-                    displayValue =
-                      value === "yes"
-                        ? t("patients.has_insurance")
-                        : t("patients.no_insurance");
-                  } else if (key === "sortBy" || key === "sortOrder") {
-                    return null; // Don't show sort options as chips
-                  }
-
-                  return (
-                    <div
-                      key={key}
-                      className="bg-primary-100 text-primary-800 px-3 py-1 rounded-full text-sm flex items-center gap-2"
-                   >
-                      <span className="capitalize">
-                        {key.replace(/([A-Z])/g, " $1").trim()}: {displayValue}
-                      </span>
-                      <button
-                        onClick={() => {
-                          if (key === "ageRange") {
-                            setFilters((prev) => ({
-                              ...prev,
-                              ageRange: { min: "", max: "" },
-                            }));
-                          } else {
-                            setFilters((prev) => ({ ...prev, [key]: "" }));
-                          }
-                        }}
-                        className="text-primary-600 hover:text-primary-800"
-                     >
-                        ×
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Results Summary */}
-          <div className="mt-4 text-sm text-gray-600 dark:text-gray-400">
-            {hasActiveFilters || searchTerm ? (
-              <>
-                {t("patients.showing_filtered_results", {
-                  filtered: filteredCount.toString(),
-                  total: totalPatientsCount.toString(),
-                })}
-                {totalPages > 1 &&
-                  ` (${t("common.page")} ${currentPage}/${totalPages})`}
-                {searchTerm &&
-                  ` - ${t("patients.searching_for", { term: searchTerm })}`}
-              </>
-            ) : (
-              t("patients.showing_results", {
-                count: patients.length.toString(),
-                page: currentPage.toString(),
-                total: totalPages.toString(),
-              })
-            )}
-          </div>
-        </CardBody>
-      </Card>
-
-      {/* Patients Table */}
-      <Card>
-        <CardBody className="p-0">
-          <Table aria-label="Patients table" removeWrapper isHeaderSticky classNames={{ base: "overflow-x-auto", table: "min-w-[44rem]", th: "h-10 bg-default-50 text-xs font-medium text-foreground-500 first:rounded-none last:rounded-none", td: "py-3 border-b border-divider group-data-[last=true]:border-b-0", tr: "transition-colors hover:bg-default-50" }}>
-            <TableHeader>
-              {columns.map((column) => (
-                <TableColumn key={column.key}>{column.label}</TableColumn>
-              ))}
-            </TableHeader>
-            <TableBody
-              isLoading={loading}
-              loadingContent={t("patients.loading_patients")}
-              emptyContent={
-                searchTerm || hasActiveFilters
-                  ? t("patients.no_patients_search")
-                  : t("patients.no_patients")
-              }
-           >
-              {filteredPatients.map((patient) => (
-                <TableRow key={patient.patient_id || patient.id}>
-                  {columns.map((column) => (
-                    <TableCell key={column.key}>
-                      {renderCell(patient, column.key)}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-
-          {filteredPatients.length > 0 && totalPages > 1 && (
-            <div className="flex justify-center p-4">
-              <Pagination
-                total={totalPages}
-                page={currentPage}
-                onChange={setCurrentPage}
-              />
-            </div>
-          )}
-        </CardBody>
-      </Card>
-
-      {/* Add/Edit Patient Modal */}
-      <Modal
-        isOpen={isOpen}
-        onClose={onClose}
-        size="2xl"
-        scrollBehavior="inside"
-     >
-        <ModalContent>
-          <ModalHeader>
-            {isAddMode ? t("patients.add_patient") : t("patients.edit_patient")}
-          </ModalHeader>
-          <ModalBody>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Input labelPlacement="outside" variant="bordered"
-                label={t("patients.first_name")}
-                placeholder={t("patients.enter_first_name")}
-                value={formData.first_name}
-                onChange={(e) =>
-                  setFormData({ ...formData, first_name: e.target.value })
-                }
-                isRequired
-                errorMessage={
-                  !formData.first_name?.trim() && formData.first_name !== ""
-                    ? t("patients.first_name_required")
-                    : ""
-                }
-              />
-              <Input labelPlacement="outside" variant="bordered"
-                label={t("patients.last_name")}
-                placeholder={t("patients.enter_last_name")}
-                value={formData.last_name}
-                onChange={(e) =>
-                  setFormData({ ...formData, last_name: e.target.value })
-                }
-                isRequired
-                errorMessage={
-                  !formData.last_name?.trim() && formData.last_name !== ""
-                    ? t("patients.last_name_required")
-                    : ""
-                }
-              />
-              <Input labelPlacement="outside" variant="bordered"
-                label={t("patients.tc_number")}
-                placeholder={t("patients.enter_tc_number")}
-                value={formData.tc_number}
-                onChange={(e) => {
-                  // Sadece rakam karakterlerine izin ver ve 11 hane ile sınırla
-                  const value = e.target.value
-                    .replace(/[^0-9]/g, "")
-                    .slice(0, 11);
-                  setFormData({ ...formData, tc_number: value });
-                }}
-                isRequired
-                maxLength={11}
-                errorMessage={
-                  formData.tc_number && !/^\d{11}$/.test(formData.tc_number)
-                    ? t("patients.tc_number_invalid")
-                    : !formData.tc_number?.trim() && formData.tc_number !== ""
-                      ? t("patients.tc_number_required")
-                      : ""
-                }
-              />
-              <DatePicker labelPlacement="outside" variant="bordered"
-                label={t("patients.date_of_birth")}
-                value={
-                  formData.date_of_birth
-                    ? parseDate(toDateString(formData.date_of_birth) || "")
-                    : null
-                }
-                onChange={(value: any) => {
-                  const dateString = value ? value.toString() : "";
-                  setFormData({ ...formData, date_of_birth: dateString });
-                }}
-                isRequired
-                description={t("patients.date_of_birth")}
-                className="w-full"
-                maxValue={parseDate(new Date().toISOString().split("T")[0])}
-                showMonthAndYearPickers
-              />
-              <Select labelPlacement="outside" variant="bordered"
-                label={t("patients.gender")}
-                placeholder={t("patients.select_gender")}
-                selectedKeys={formData.gender ? [formData.gender] : []}
-                onSelectionChange={(keys) => {
-                  const selectedKey = Array.from(keys)[0] as string;
-                  setFormData({ ...formData, gender: selectedKey });
-                }}
-             >
-                <SelectItem key="Male">{t("patients.male")}</SelectItem>
-                <SelectItem key="Female">{t("patients.female")}</SelectItem>
-                <SelectItem key="Other">{t("patients.other")}</SelectItem>
-              </Select>
-              <Input labelPlacement="outside" variant="bordered"
-                label={t("patients.phone")}
-                type="tel"
-                value={formData.phone}
-                onChange={(e) => {
-                  // Sadece rakam, +, -, (, ), boşluk karakterlerine izin ver
-                  const value = e.target.value.replace(/[^0-9+\-() ]/g, "");
-                  setFormData({ ...formData, phone: value });
-                }}
-                isRequired
-                placeholder={t("patients.enter_phone")}
-              />
-              <Input labelPlacement="outside" variant="bordered"
-                label={t("patients.email")}
-                type="email"
-                placeholder={t("patients.enter_email")}
-                value={formData.email}
-                onChange={(e) =>
-                  setFormData({ ...formData, email: e.target.value })
-                }
-              />
-              <Select labelPlacement="outside" variant="bordered"
-                label={t("patients.blood_type")}
-                placeholder={t("patients.select_blood_type")}
-                selectedKeys={formData.blood_type ? [formData.blood_type] : []}
-                onSelectionChange={(keys) => {
-                  const selectedKey = Array.from(keys)[0] as string;
-                  setFormData({ ...formData, blood_type: selectedKey });
-                }}
-             >
-                <SelectItem key="A+">A+</SelectItem>
-                <SelectItem key="A-">A-</SelectItem>
-                <SelectItem key="B+">B+</SelectItem>
-                <SelectItem key="B-">B-</SelectItem>
-                <SelectItem key="AB+">AB+</SelectItem>
-                <SelectItem key="AB-">AB-</SelectItem>
-                <SelectItem key="O+">O+</SelectItem>
-                <SelectItem key="O-">O-</SelectItem>
-              </Select>
-              <Input labelPlacement="outside" variant="bordered"
-                label={t("patients.insurance_info")}
-                placeholder={t("patients.enter_insurance")}
-                value={formData.insurance_info}
-                onChange={(e) =>
-                  setFormData({ ...formData, insurance_info: e.target.value })
-                }
-              />
-              <Input labelPlacement="outside" variant="bordered"
-                label={t("patients.emergency_contact_name")}
-                placeholder={t("patients.enter_emergency_contact")}
-                value={formData.emergency_contact_name}
-                onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    emergency_contact_name: e.target.value,
-                  })
-                }
-                className="md:col-span-1"
-              />
-              <Input labelPlacement="outside" variant="bordered"
-                label={t("patients.emergency_contact_phone")}
-                type="tel"
-                placeholder={t("patients.enter_emergency_phone")}
-                value={formData.emergency_contact_phone}
-                onChange={(e) => {
-                  // Sadece rakam, +, -, (, ), boşluk karakterlerine izin ver
-                  const value = e.target.value.replace(/[^0-9+\-() ]/g, "");
-                  setFormData({ ...formData, emergency_contact_phone: value });
-                }}
-                className="md:col-span-1"
-              />
-              <Input labelPlacement="outside" variant="bordered"
-                label={t("patients.address")}
-                placeholder={t("patients.enter_address")}
-                value={formData.address}
-                onChange={(e) =>
-                  setFormData({ ...formData, address: e.target.value })
-                }
-                className="md:col-span-2"
-              />
-            </div>
-          </ModalBody>
-          <ModalFooter>
-            <Button variant="flat" onPress={onClose}>
-              {t("common.cancel")}
-            </Button>
-            <Button color="primary" onPress={handleSubmit}>
-              {isAddMode
-                ? t("patients.add_patient")
-                : t("patients.edit_patient")}
-            </Button>
-          </ModalFooter>
-        </ModalContent>
-      </Modal>
-
-      {/* View Patient Details Modal */}
-      <Modal
-        isOpen={isViewOpen}
-        onClose={onViewClose}
-        size="2xl"
-        scrollBehavior="inside"
-     >
-        <ModalContent>
-          <ModalHeader>
-            {t("patients.patient_details")} - {patientToView?.first_name}{" "}
-            {patientToView?.last_name}
-          </ModalHeader>
-          <ModalBody>
-            {patientToView && (
-              <div className="space-y-6">
-                {/* Personal Information */}
-                <div>
-                  <h3 className="text-lg font-semibold mb-3 text-gray-900 dark:text-white">
-                    {t("patients.personal_information")}
-                  </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.first_name")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.first_name ||
-                          t("patients.not_specified")}
-                      </p>
-                    </div>
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.last_name")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.last_name || t("patients.not_specified")}
-                      </p>
-                    </div>
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.date_of_birth")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.date_of_birth
-                          ? formatDate(patientToView.date_of_birth)
-                          : t("patients.not_specified")}
-                      </p>
-                    </div>
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.age")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.date_of_birth
-                          ? `${calculateAge(patientToView.date_of_birth)} ${t("patients.years_old")}`
-                          : t("patients.age_not_available")}
-                      </p>
-                    </div>
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.gender")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {translateGender(patientToView.gender || "")}
-                      </p>
-                    </div>
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.blood_type")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.blood_type ||
-                          t("patients.not_specified")}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Contact Information */}
-                <div>
-                  <h3 className="text-lg font-semibold mb-3 text-gray-900 dark:text-white">
-                    {t("patients.contact_information")}
-                  </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.phone")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.phone ? (
-                          <a
-                            href={`tel:${patientToView.phone}`}
-                            className="text-blue-600 hover:text-blue-800"
-                         >
-                            {patientToView.phone}
-                          </a>
-                        ) : (
-                          t("patients.not_specified")
-                        )}
-                      </p>
-                    </div>
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.email")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.email ? (
-                          <a
-                            href={`mailto:${patientToView.email}`}
-                            className="text-blue-600 hover:text-blue-800"
-                         >
-                            {patientToView.email}
-                          </a>
-                        ) : (
-                          t("patients.not_specified")
-                        )}
-                      </p>
-                    </div>
-                    <div className="md:col-span-2">
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.address")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.address || t("patients.not_specified")}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Emergency Contact */}
-                <div>
-                  <h3 className="text-lg font-semibold mb-3 text-gray-900 dark:text-white">
-                    {t("patients.emergency_contact")}
-                  </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.emergency_contact_name")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.emergency_contact_name ||
-                          t("patients.not_specified")}
-                      </p>
-                    </div>
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.emergency_contact_phone")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.emergency_contact_phone ? (
-                          <a
-                            href={`tel:${patientToView.emergency_contact_phone}`}
-                            className="text-blue-600 hover:text-blue-800"
-                         >
-                            {patientToView.emergency_contact_phone}
-                          </a>
-                        ) : (
-                          t("patients.not_specified")
-                        )}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Medical Information */}
-                <div>
-                  <h3 className="text-lg font-semibold mb-3 text-gray-900 dark:text-white">
-                    {t("patients.medical_information")}
-                  </h3>
-                  <div className="space-y-4">
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.allergies")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.allergies || t("patients.no_allergies")}
-                      </p>
-                    </div>
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.insurance_info")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.insurance_info ||
-                          t("patients.no_insurance")}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Registration Information */}
-                <div>
-                  <h3 className="text-lg font-semibold mb-3 text-gray-900 dark:text-white">
-                    {t("patients.registration_information")}
-                  </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.registration_date")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.created_at
-                          ? formatDate(patientToView.created_at)
-                          : t("patients.recently_added")}
-                      </p>
-                    </div>
-                    <div>
-                      <label className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                        {t("patients.last_updated")}
-                      </label>
-                      <p className="text-gray-900 dark:text-white">
-                        {patientToView.updated_at
-                          ? formatDate(patientToView.updated_at)
-                          : t("patients.not_specified")}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </ModalBody>
-          <ModalFooter>
-            <Button variant="light" onPress={onViewClose}>
-              {t("common.close")}
-            </Button>
+          {(search || genderFilter !== "ALL" || bloodFilter !== "ALL" || allergyFilter !== "ALL") && (
             <Button
-              color="primary"
+              size="sm"
+              variant="light"
               onPress={() => {
-                const id = patientToView?.patient_id || (patientToView as any)?._id;
-
-                onViewClose();
-                if (id) router.push(`/dashboard/patients/${id}`);
+                setSearch("");
+                setGenderFilter("ALL");
+                setBloodFilter("ALL");
+                setAllergyFilter("ALL");
+                setPage(1);
               }}
             >
-              {t("patient_detail.open_profile")}
+              Clear Filters
             </Button>
-            <Button
-              variant="flat"
-              onPress={() => {
-                onViewClose();
-                if (patientToView) {
-                  handleEditPatient(patientToView);
-                }
-              }}
-           >
-              <Edit size={16} className="mr-2" />
-              {t("patients.edit_patient")}
-            </Button>
-          </ModalFooter>
-        </ModalContent>
-      </Modal>
+          )}
+        </CardBody>
+      </Card>
 
-      {/* Delete Confirmation Modal */}
-      <Modal isOpen={isDeleteOpen} onClose={onDeleteClose} scrollBehavior="inside">
+      {/* Directory Table */}
+      <Card className="border border-default-200 shadow-none">
+        <CardBody className="p-0">
+          {paged.length === 0 ? (
+            <EmptyState
+              action={
+                canModify ? (
+                  <Button color="primary" size="sm" onPress={openAddModal}>
+                    Register First Patient
+                  </Button>
+                ) : undefined
+              }
+              description="No patients matched your current search or filter criteria."
+              icon={<Users size={20} />}
+              title="No matching patients"
+            />
+          ) : (
+            <Table aria-label="Patient directory table" removeWrapper>
+              <TableHeader>
+                <TableColumn>PATIENT ID</TableColumn>
+                <TableColumn>PATIENT</TableColumn>
+                <TableColumn>GENDER / AGE</TableColumn>
+                <TableColumn>CONTACT</TableColumn>
+                <TableColumn>BLOOD</TableColumn>
+                <TableColumn>ALLERGIES</TableColumn>
+                <TableColumn>REGISTERED</TableColumn>
+                <TableColumn align="end">ACTIONS</TableColumn>
+              </TableHeader>
+              <TableBody>
+                {paged.map((p) => {
+                  const age = calcAge(p.dateOfBirth);
+
+                  return (
+                    <TableRow
+                      key={p.id}
+                      className="transition-colors hover:bg-default-50"
+                    >
+                      <TableCell>
+                        <span className="rounded bg-default-100 px-2 py-0.5 font-mono text-xs font-semibold text-foreground">
+                          {p.patientCode}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <button
+                          className="flex items-center gap-2.5 text-left hover:underline"
+                          type="button"
+                          onClick={() => router.push(`/dashboard/patients/${p.id}`)}
+                        >
+                          <Avatar
+                            className="bg-primary/15 text-primary font-semibold"
+                            name={`${p.firstName} ${p.lastName}`}
+                            size="sm"
+                          />
+                          <div>
+                            <p className="text-sm font-semibold text-foreground">
+                              {p.firstName} {p.lastName}
+                            </p>
+                            <p className="text-xs text-default-500">{p.email}</p>
+                          </div>
+                        </button>
+                      </TableCell>
+                      <TableCell>
+                        <span className="text-sm text-foreground">{p.gender}</span>
+                        <span className="text-xs text-default-500"> · {age} yrs</span>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center gap-1.5 text-xs text-default-700">
+                          <Phone className="h-3.5 w-3.5 text-default-400" />
+                          <span>{p.phone}</span>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <span className="rounded-full border border-danger/20 bg-danger/10 px-2 py-0.5 text-xs font-semibold text-danger">
+                          {p.bloodType}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        {p.allergies.length > 0 ? (
+                          <StatusBadge status={`${p.allergies.length} Alert`} />
+                        ) : (
+                          <span className="text-xs text-default-400">None known</span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <span className="text-xs text-default-600">{formatDate(p.createdAt)}</span>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center justify-end gap-1">
+                          <Tooltip content="Open Full Profile">
+                            <Button
+                              isIconOnly
+                              size="sm"
+                              variant="light"
+                              onPress={() => router.push(`/dashboard/patients/${p.id}`)}
+                            >
+                              <Eye className="h-4 w-4 text-primary" />
+                            </Button>
+                          </Tooltip>
+                          <Tooltip content="Book Appointment">
+                            <Button
+                              isIconOnly
+                              size="sm"
+                              variant="light"
+                              onPress={() => router.push(`/dashboard/appointments?patientId=${p.id}`)}
+                            >
+                              <CalendarPlus className="h-4 w-4 text-default-600" />
+                            </Button>
+                          </Tooltip>
+                          {canModify && (
+                            <Tooltip content="Edit Details">
+                              <Button
+                                isIconOnly
+                                size="sm"
+                                variant="light"
+                                onPress={() => openEditModal(p)}
+                              >
+                                <Edit className="h-4 w-4 text-default-600" />
+                              </Button>
+                            </Tooltip>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardBody>
+      </Card>
+
+      {totalPages > 1 && (
+        <div className="flex justify-center">
+          <Pagination page={safePage} total={totalPages} onChange={setPage} />
+        </div>
+      )}
+
+      {/* Register / Edit Patient Modal */}
+      <Modal isOpen={isOpen} scrollBehavior="inside" size="2xl" onClose={onClose}>
         <ModalContent>
-          <ModalHeader className="text-danger">
-            {t("patients.delete_patient")}
+          <ModalHeader className="flex flex-col gap-0.5">
+            <span>{editingPatient ? `Edit Patient · ${editingPatient.patientCode}` : "Register New Patient"}</span>
+            <span className="text-xs font-normal text-default-500">
+              {editingPatient
+                ? "Update patient demographics and emergency details."
+                : "Generates a unique PAT-XXXX ID linked across appointments, OPD, and billing."}
+            </span>
           </ModalHeader>
-          <ModalBody>
-            <p>
-              {t("patients.delete_confirmation")}{" "}
-              <strong>
-                {patientToDelete?.first_name} {patientToDelete?.last_name}
-              </strong>
-              ?
-            </p>
+          <ModalBody className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Input
+                isRequired
+                label="First Name"
+                placeholder="e.g. Aarav"
+                value={form.firstName}
+                onValueChange={(v) => setForm((f) => ({ ...f, firstName: v }))}
+              />
+              <Input
+                isRequired
+                label="Last Name"
+                placeholder="e.g. Sharma"
+                value={form.lastName}
+                onValueChange={(v) => setForm((f) => ({ ...f, lastName: v }))}
+              />
+              <Input
+                isRequired
+                label="Date of Birth"
+                type="date"
+                value={form.dateOfBirth}
+                onValueChange={(v) => setForm((f) => ({ ...f, dateOfBirth: v }))}
+              />
+              <Select
+                isRequired
+                label="Gender"
+                selectedKeys={[form.gender]}
+                onSelectionChange={(keys) => {
+                  const val = Array.from(keys)[0] as "Male" | "Female" | "Other";
+
+                  if (val) setForm((f) => ({ ...f, gender: val }));
+                }}
+              >
+                <SelectItem key="Male">Male</SelectItem>
+                <SelectItem key="Female">Female</SelectItem>
+                <SelectItem key="Other">Other</SelectItem>
+              </Select>
+              <Input
+                isRequired
+                label="Phone Number"
+                placeholder="+1-555-0199"
+                value={form.phone}
+                onValueChange={(v) => setForm((f) => ({ ...f, phone: v }))}
+              />
+              <Input
+                label="Email Address"
+                placeholder="patient@example.demo"
+                type="email"
+                value={form.email}
+                onValueChange={(v) => setForm((f) => ({ ...f, email: v }))}
+              />
+              <Select
+                label="Blood Group"
+                selectedKeys={[form.bloodType]}
+                onSelectionChange={(keys) => {
+                  const val = String(Array.from(keys)[0] || "O+");
+
+                  setForm((f) => ({ ...f, bloodType: val }));
+                }}
+              >
+                {BLOOD_GROUPS.map((bg) => (
+                  <SelectItem key={bg}>{bg}</SelectItem>
+                ))}
+              </Select>
+              <Input
+                label="Known Allergies (comma-separated)"
+                placeholder="e.g. Penicillin, Sulfa drugs"
+                value={form.allergiesText}
+                onValueChange={(v) => setForm((f) => ({ ...f, allergiesText: v }))}
+              />
+            </div>
+
+            <Textarea
+              label="Residential Address"
+              minRows={2}
+              placeholder="Street address, city, postal code"
+              value={form.address}
+              onValueChange={(v) => setForm((f) => ({ ...f, address: v }))}
+            />
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Input
+                label="Emergency Contact Name"
+                placeholder="e.g. Priya Sharma"
+                value={form.emergencyContactName}
+                onValueChange={(v) => setForm((f) => ({ ...f, emergencyContactName: v }))}
+              />
+              <Input
+                label="Emergency Contact Phone"
+                placeholder="+1-555-0144"
+                value={form.emergencyContactPhone}
+                onValueChange={(v) => setForm((f) => ({ ...f, emergencyContactPhone: v }))}
+              />
+            </div>
+
+            {!editingPatient && (
+              <div className="space-y-3 rounded-lg border border-default-200 bg-default-50 p-3">
+                <p className="text-xs font-semibold uppercase tracking-wider text-default-500">
+                  Initial Medical History & Consent
+                </p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <Input
+                    className="sm:col-span-2"
+                    label="Pre-existing Condition (Optional)"
+                    placeholder="e.g. Type 2 Diabetes"
+                    value={form.initialCondition}
+                    onValueChange={(v) => setForm((f) => ({ ...f, initialCondition: v }))}
+                  />
+                  <Input
+                    label="Year Diagnosed"
+                    placeholder="2020"
+                    value={form.initialYear}
+                    onValueChange={(v) => setForm((f) => ({ ...f, initialYear: v }))}
+                  />
+                </div>
+                <Checkbox
+                  isSelected={form.consentAccepted}
+                  size="sm"
+                  onValueChange={(v) => setForm((f) => ({ ...f, consentAccepted: v }))}
+                >
+                  Patient has signed general outpatient treatment & clinical record consent.
+                </Checkbox>
+              </div>
+            )}
           </ModalBody>
           <ModalFooter>
-            <Button variant="flat" onPress={onDeleteClose}>
-              {t("common.cancel")}
+            <Button variant="light" onPress={onClose}>
+              Cancel
             </Button>
-            <Button color="danger" onPress={confirmDeletePatient}>
-              {t("patients.delete_patient")}
+            <Button color="primary" onPress={handleSubmit}>
+              {editingPatient ? "Save Changes" : "Register Patient"}
             </Button>
           </ModalFooter>
         </ModalContent>
       </Modal>
     </div>
+  );
+}
+
+export default function PatientsPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-sm text-default-500">Loading patient directory...</div>}>
+      <PatientsDirectoryContent />
+    </Suspense>
   );
 }

@@ -1,1084 +1,1046 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
 import {
+  Button,
   Card,
   CardBody,
-  Button,
+  CardHeader,
+  Checkbox,
   Input,
-  Table,
-  TableHeader,
-  TableColumn,
-  TableBody,
-  TableRow,
-  TableCell,
-  Pagination,
   Modal,
-  ModalContent,
-  ModalHeader,
   ModalBody,
+  ModalContent,
   ModalFooter,
-  useDisclosure,
+  ModalHeader,
   Select,
   SelectItem,
-  Textarea
-} from '@heroui/react';
-import { Chip } from '@/components/Chip';
-import { DatePicker } from "@heroui/date-picker";
-import { parseDate } from "@internationalized/date";
-import { Calendar, Search, Trash2, Edit } from "lucide-react";
-import { useAuth } from "@/contexts/AuthContext";
-import { useI18n } from "@/contexts/I18nContext";
-import { useRouter, useSearchParams } from "next/navigation";
-import { appointmentsAPI, patientsAPI, staffAPI, departmentsAPI } from "@/lib/api";
-import { Appointment, Patient, Staff } from "@/types";
+  Tab,
+  Table,
+  TableBody,
+  TableCell,
+  TableColumn,
+  TableHeader,
+  TableRow,
+  Tabs,
+  Textarea,
+  useDisclosure,
+} from "@heroui/react";
 import {
-  formatDate,
-  formatTime,
-  getPermissionLevel,
-  toDateString,
-} from "@/lib/utils";
+  Calendar as CalendarIcon,
+  CalendarClock,
+  CalendarPlus,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Play,
+  Stethoscope,
+  Ticket,
+  Users,
+  XCircle,
+} from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
 import toast from "react-hot-toast";
-import PatientAutocomplete from "@/components/PatientAutocomplete";
-import TimeWheelPicker from "@/components/TimeWheelPicker";
 
-import DataSummary from "@/components/DataSummary";
-import { useConfirm } from '@/components/ConfirmDialog';
-export default function AppointmentsPage() {
-  const confirmAction = useConfirm();
-  const { user, can, canWrite } = useAuth();
-  const { t } = useI18n();
+import {
+  EmptyState,
+  FilterDropdown,
+  MetricCard,
+  PageHeader,
+  SearchInput,
+  StatusBadge,
+} from "@/components/ui";
+import {
+  type AppointmentStatus,
+  type AppointmentType,
+  type DemoAppointment,
+  saasActions,
+  useSaasStore,
+} from "@/lib/saasStore";
+import { formatDate } from "@/lib/utils";
+
+const TIME_SLOTS = [
+  "09:00",
+  "09:30",
+  "10:00",
+  "10:30",
+  "11:00",
+  "11:30",
+  "12:00",
+  "14:00",
+  "14:30",
+  "15:00",
+  "15:30",
+  "16:00",
+  "16:30",
+];
+
+const APPOINTMENT_TYPES: AppointmentType[] = [
+  "OPD Consultation",
+  "Follow-up",
+  "Routine Checkup",
+  "Emergency",
+];
+
+const ALL_STATUSES: AppointmentStatus[] = [
+  "Scheduled",
+  "Confirmed",
+  "Checked-in",
+  "Waiting",
+  "In consultation",
+  "Completed",
+  "Cancelled",
+];
+
+function AppointmentsContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [appointments, setAppointments] = useState<Appointment[]>([]);
-  const [patients, setPatients] = useState<Patient[]>([]);
-  const [staff, setStaff] = useState<Staff[]>([]);
-  const [departments, setDepartments] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [currentPage, setCurrentPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [selectedAppointment, setSelectedAppointment] =
-    useState<Appointment | null>(null);
-  const { isOpen, onOpen, onClose } = useDisclosure();
-  const [isAddMode, setIsAddMode] = useState(false);
+  const store = useSaasStore();
+  const bookModal = useDisclosure();
+  const reschedModal = useDisclosure();
+  const cancelModal = useDisclosure();
 
-  // Form state for adding/editing appointments
-  const [formData, setFormData] = useState({
-    patient_id: "",
-    staff_id: "",
-    department_id: "",
-    appointment_date: "",
-    appointment_time: "",
+  const [todayIso] = useState(() => new Date().toISOString().slice(0, 10));
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [doctorFilter, setDoctorFilter] = useState("ALL");
+
+  const [calendarMode, setCalendarMode] = useState<"day" | "week" | "month">("day");
+  const [cursorDate, setCursorDate] = useState(() => new Date().toISOString().slice(0, 10));
+
+  const [selectedAppt, setSelectedAppt] = useState<DemoAppointment | null>(null);
+  const [reschedForm, setReschedForm] = useState({ date: "", time: "10:00" });
+
+  const [bookForm, setBookForm] = useState({
+    patientId: "",
+    departmentId: "",
+    doctorId: "",
+    date: todayIso,
+    time: "10:00",
+    appointmentType: "OPD Consultation" as AppointmentType,
     reason: "",
     notes: "",
+    checkInNow: false,
   });
 
-  // Debug form data changes
   useEffect(() => {
-    console.log("Form data changed:", formData);
-  }, [formData]);
+    const prePatient = searchParams.get("patientId");
+    const preDoctor = searchParams.get("doctorId");
 
-  // Selected patient for display
-  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
+    if (prePatient || preDoctor) {
+      const matchedDoc = store.doctors.find((d) => d.id === preDoctor);
 
-  // Mock data for demonstration
-  const mockAppointments: Appointment[] = [
-    {
-      appointment_id: "1",
-      id: 1,
-      patient_id: "1",
-      staff_id: "2",
-      appointment_date: "2024-02-15T10:00:00Z",
-      appointment_time: "10:00",
-      reason: "Annual checkup",
-      status: "scheduled",
-      notes: "Regular health examination",
-      created_at: "2024-01-20T08:00:00Z",
-      updated_at: "2024-01-20T08:00:00Z",
-    },
-    {
-      appointment_id: "2",
-      id: 2,
-      patient_id: "2",
-      staff_id: "3",
-      appointment_date: "2024-02-15T14:30:00Z",
-      appointment_time: "14:30",
-      reason: "Follow-up consultation",
-      status: "completed",
-      notes: "Blood pressure check completed",
-      created_at: "2024-01-15T09:00:00Z",
-      updated_at: "2024-01-28T15:00:00Z",
-    },
-    {
-      appointment_id: "3",
-      id: 3,
-      patient_id: "3",
-      staff_id: "2",
-      appointment_date: "2024-02-16T09:15:00Z",
-      appointment_time: "09:15",
-      reason: "Emergency consultation",
-      status: "cancelled",
-      notes: "Patient cancelled due to illness",
-      created_at: "2024-02-10T11:00:00Z",
-      updated_at: "2024-02-10T11:00:00Z",
-    },
-    {
-      appointment_id: "4",
-      id: 4,
-      patient_id: "1",
-      staff_id: "4",
-      appointment_date: "2024-02-17T11:00:00Z",
-      appointment_time: "11:00",
-      reason: "Vaccination",
-      status: "scheduled",
-      notes: "Annual flu vaccination",
-      created_at: "2024-02-05T10:00:00Z",
-      updated_at: "2024-02-05T10:00:00Z",
-    },
-  ];
-
-  const mockPatients: Patient[] = [
-    {
-      patient_id: "1",
-      name: "John Doe",
-      email: "john.doe@email.com",
-      age: 39,
-    },
-    {
-      patient_id: "2",
-      name: "Sarah Johnson",
-      email: "sarah.johnson@email.com",
-      age: 32,
-    },
-    {
-      patient_id: "3",
-      name: "Michael Brown",
-      email: "michael.brown@email.com",
-      age: 46,
-    },
-  ];
-
-  const mockStaff: Staff[] = [
-    {
-      staff_id: "2",
-      name: "Dr. Smith",
-      role: "Doctor",
-      department_id: "1",
-      email: "dr.smith@hospital.com",
-      phone: "+1-555-0200",
-      hire_date: "2020-01-15",
-      status: "active",
-    },
-    {
-      staff_id: "3",
-      name: "Dr. Johnson",
-      role: "Doctor",
-      department_id: "2",
-      email: "dr.johnson@hospital.com",
-      phone: "+1-555-0201",
-      hire_date: "2019-03-20",
-      status: "active",
-    },
-    {
-      staff_id: "4",
-      name: "Nurse Williams",
-      role: "Nurse",
-      department_id: "1",
-      email: "nurse.williams@hospital.com",
-      phone: "+1-555-0202",
-      hire_date: "2021-06-10",
-      status: "active",
-    },
-  ];
-
-  useEffect(() => {
-    loadAppointments();
-    loadPatients();
-    loadStaff();
-    loadDepartments();
-  }, [currentPage, searchTerm, statusFilter]);
-
-  // Handle URL action parameter (e.g., from Quick Actions)
-  useEffect(() => {
-    const action = searchParams.get("action");
-    if (action === "new") {
-      handleAddAppointment();
-      // Clear the URL parameter
-      router.replace("/dashboard/appointments");
+      setBookForm((f) => ({
+        ...f,
+        patientId: prePatient || f.patientId || store.patients[0]?.id || "",
+        doctorId: preDoctor || f.doctorId || store.doctors[0]?.id || "",
+        departmentId: matchedDoc?.departmentId || f.departmentId || store.departments[0]?.id || "",
+      }));
+      bookModal.onOpen();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
-  const loadAppointments = async () => {
-    setLoading(true);
-    try {
-      // Build query parameters
-      const queryParams: any = {
-        page: currentPage,
-        limit: 10,
-        search: searchTerm,
-      };
+  const filteredAppointments = useMemo(() => {
+    const q = search.trim().toLowerCase();
 
-      // Add status filter
-      if (statusFilter && statusFilter !== "all") {
-        queryParams.status = statusFilter;
-      }
+    return store.appointments
+      .filter((a) => {
+        const pat = store.patients.find((p) => p.id === a.patientId);
+        const doc = store.doctors.find((d) => d.id === a.doctorId);
+        const patName = pat ? `${pat.firstName} ${pat.lastName} ${pat.patientCode}`.toLowerCase() : "";
+        const docName = doc ? doc.name.toLowerCase() : "";
+        const matchesQ =
+          !q ||
+          patName.includes(q) ||
+          docName.includes(q) ||
+          (a.tokenNumber || "").toLowerCase().includes(q) ||
+          a.reason.toLowerCase().includes(q);
+        const matchesStatus = statusFilter === "ALL" || a.status === statusFilter;
+        const matchesDoc = doctorFilter === "ALL" || a.doctorId === doctorFilter;
 
-      const response = await appointmentsAPI.getAll(queryParams);
-      console.log("Appointments API Response:", response.data);
+        return matchesQ && matchesStatus && matchesDoc;
+      })
+      .sort((a, b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`));
+  }, [store.appointments, store.patients, store.doctors, search, statusFilter, doctorFilter]);
 
-      // Handle new API response structure
-      if (response.data.appointments) {
-        console.log("Using appointments from API:", response.data.appointments);
-        setAppointments(response.data.appointments);
-        setTotalPages(response.data.pagination?.totalPages || 1);
-      } else if (Array.isArray(response.data)) {
-        // Fallback for old API structure
-        console.log("Using direct array from API:", response.data);
-        setAppointments(response.data);
-        setTotalPages(Math.ceil(response.data.length / 10));
-      } else {
-        // If no data from API, use mock data
-        console.log("Using mock appointments data");
-        setAppointments(mockAppointments);
-        setTotalPages(Math.ceil(mockAppointments.length / 10));
-      }
-    } catch (error) {
-      console.error("Failed to load appointments:", error);
-      // Fallback to mock data
-      setAppointments(mockAppointments);
-      setTotalPages(Math.ceil(mockAppointments.length / 10));
-    } finally {
-      setLoading(false);
-    }
-  };
+  const waitingQueue = useMemo(
+    () =>
+      store.appointments
+        .filter((a) => a.status === "Checked-in" || a.status === "Waiting" || a.status === "In consultation")
+        .sort((a, b) => {
+          const rank = (s: AppointmentStatus) =>
+            s === "In consultation" ? 0 : s === "Waiting" ? 1 : 2;
 
-  const loadPatients = async () => {
-    try {
-      const response = await patientsAPI.getAll({ limit: 1000 }); // Get all patients for dropdown
-      console.log("Patients API Response:", response.data);
+          return rank(a.status) - rank(b.status) || a.time.localeCompare(b.time);
+        }),
+    [store.appointments]
+  );
 
-      // Handle new API response structure
-      if (response.data.patients) {
-        const patientsData = response.data.patients.map((patient: any) => ({
-          patient_id: patient.patient_id || patient._id,
-          _id: patient._id,
-          name: `${patient.first_name || patient.firstName || ""} ${patient.last_name || patient.lastName || ""}`.trim(),
-          first_name: patient.first_name || patient.firstName,
-          last_name: patient.last_name || patient.lastName,
-          firstName: patient.firstName || patient.first_name,
-          lastName: patient.lastName || patient.last_name,
-          tc_number: patient.tc_number || patient.tcNumber,
-          tcNumber: patient.tcNumber || patient.tc_number,
-          email: patient.email,
-          phone: patient.phone,
-          age: patient.age,
-        }));
-        console.log("Transformed patients data:", patientsData);
-        setPatients(patientsData.length > 0 ? patientsData : mockPatients);
-      } else if (Array.isArray(response.data)) {
-        // Fallback for old API structure
-        console.log("Using direct patients array:", response.data);
-        setPatients(response.data.length > 0 ? response.data : mockPatients);
-      } else {
-        console.log("Using mock patients");
-        setPatients(mockPatients);
-      }
-    } catch (error) {
-      console.error("Failed to load patients:", error);
-      setPatients(mockPatients);
-    }
-  };
+  const stats = useMemo(() => {
+    const todays = store.appointments.filter((a) => a.date === todayIso);
 
-  const loadStaff = async () => {
-    try {
-      const response = await staffAPI.getAll();
-      console.log("Staff API Full Response:", response);
-      console.log("Staff API Response Data:", response.data);
+    return {
+      todayTotal: todays.length,
+      waiting: todays.filter((a) => a.status === "Waiting" || a.status === "Checked-in").length,
+      inConsult: todays.filter((a) => a.status === "In consultation").length,
+      completed: todays.filter((a) => a.status === "Completed").length,
+    };
+  }, [store.appointments, todayIso]);
 
-      // Handle API response structure - API returns { data: [...] }
-      if (response.data && response.data.data && Array.isArray(response.data.data)) {
-        console.log("Processing wrapped staff data:", response.data.data);
-        const staffData = response.data.data.map((staff: any) => {
-          console.log("Processing staff member:", staff);
-          return {
-            staff_id: (staff._id ? staff._id.toString() : "") || staff.staff_id || "",
-            _id: staff._id ? staff._id.toString() : "",
-            name: staff.name || "",
-            role: staff.role || "",
-            department_id: (staff.department_id?._id ? staff.department_id._id.toString() : "") || 
-                          (staff.department_id ? staff.department_id.toString() : "") || 
-                          staff.department_id || "",
-            email: staff.email || "",
-            phone: staff.phone || "",
-            specialization: staff.specialization || "",
-            hire_date: staff.hire_date || "",
-            status: staff.status || "active",
-          };
-        });
-        console.log("Transformed Staff Data:", staffData);
-        setStaff(staffData);
-      } else if (Array.isArray(response.data)) {
-        // Fallback for direct array response
-        console.log("Processing direct staff array:", response.data);
-        const staffData = response.data.map((staff: any) => {
-          console.log("Processing staff member (direct):", staff);
-          return {
-            staff_id: (staff._id ? staff._id.toString() : "") || staff.staff_id || "",
-            _id: staff._id ? staff._id.toString() : "",
-            name: staff.name || "",
-            role: staff.role || "",
-            department_id: (staff.department_id?._id ? staff.department_id._id.toString() : "") || 
-                          (staff.department_id ? staff.department_id.toString() : "") || 
-                          staff.department_id || "",
-            email: staff.email || "",
-            phone: staff.phone || "",
-            specialization: staff.specialization || "",
-            hire_date: staff.hire_date || "",
-            status: staff.status || "active",
-          };
-        });
-        console.log("Transformed Staff Data (direct):", staffData);
-        setStaff(staffData);
-      } else {
-        console.log("No valid staff data found, using mock data");
-        console.log("Response structure:", response.data);
-        setStaff(mockStaff);
-      }
-    } catch (error) {
-      console.error("Failed to load staff:", error);
-      console.error("Error details:", error);
-      setStaff(mockStaff);
-    }
-  };
+  const bookedSlotsForSelectedDoc = useMemo(() => {
+    return new Set(
+      store.appointments
+        .filter(
+          (a) =>
+            a.doctorId === bookForm.doctorId &&
+            a.date === bookForm.date &&
+            a.status !== "Cancelled"
+        )
+        .map((a) => a.time)
+    );
+  }, [store.appointments, bookForm.doctorId, bookForm.date]);
 
-  const loadDepartments = async () => {
-    try {
-      const response = await departmentsAPI.getAll();
-      console.log("Departments API Response:", response.data);
-      
-      if (Array.isArray(response.data)) {
-        const departmentsData = response.data.map((dept: any) => ({
-          department_id: (dept._id ? dept._id.toString() : "") || dept.department_id || "",
-          _id: dept._id ? dept._id.toString() : "",
-          name: dept.name || "",
-          description: dept.description || "",
-          status: dept.status || "active",
-        }));
-        console.log("Transformed Departments Data:", departmentsData);
-        setDepartments(departmentsData);
-      } else if (response.data && response.data.data && Array.isArray(response.data.data)) {
-        // Handle wrapped response format
-        const departmentsData = response.data.data.map((dept: any) => ({
-          department_id: (dept._id ? dept._id.toString() : "") || dept.department_id || "",
-          _id: dept._id ? dept._id.toString() : "",
-          name: dept.name || "",
-          description: dept.description || "",
-          status: dept.status || "active",
-        }));
-        console.log("Transformed Departments Data (wrapped):", departmentsData);
-        setDepartments(departmentsData);
-      } else {
-        console.log("No departments data from API, setting empty array");
-        setDepartments([]);
-      }
-    } catch (error) {
-      console.error("Failed to load departments:", error);
-      console.error("Error details:", error);
-      setDepartments([]);
-    }
-  };
+  const doctorsForDepartment = useMemo(() => {
+    if (!bookForm.departmentId) return store.doctors;
+    const matched = store.doctors.filter((d) => d.departmentId === bookForm.departmentId);
 
-  const handleAddAppointment = () => {
-    setIsAddMode(true);
-    setSelectedAppointment(null);
-    setFormData({
-      patient_id: "",
-      staff_id: "",
-      department_id: "",
-      appointment_date: "",
-      appointment_time: "",
+    return matched.length > 0 ? matched : store.doctors;
+  }, [store.doctors, bookForm.departmentId]);
+
+  const openBookModal = (presetDate?: string, presetTime?: string) => {
+    const defaultDept = store.departments[0]?.id || "";
+    const defaultDoc =
+      store.doctors.find((d) => d.departmentId === defaultDept)?.id || store.doctors[0]?.id || "";
+
+    setBookForm({
+      patientId: store.patients[0]?.id || "",
+      departmentId: defaultDept,
+      doctorId: defaultDoc,
+      date: presetDate || todayIso,
+      time: presetTime || "10:00",
+      appointmentType: "OPD Consultation",
       reason: "",
       notes: "",
+      checkInNow: false,
     });
-    setSelectedPatient(null);
-    onOpen();
+    bookModal.onOpen();
   };
 
-  const handleEditAppointment = (appointment: Appointment) => {
-    setIsAddMode(false);
-    setSelectedAppointment(appointment);
+  const handleBookSubmit = () => {
+    if (!bookForm.patientId || !bookForm.doctorId || !bookForm.date || !bookForm.time) {
+      toast.error("Select patient, doctor, date, and time slot.");
 
-    const appointmentDate =
-      appointment.appointment_date || appointment.appointmentDate;
-    const appointmentTime =
-      appointment.appointment_time || appointment.appointmentTime;
+      return;
+    }
+    if (!bookForm.reason.trim()) {
+      toast.error("Please provide a brief reason for visit.");
 
-    // Find the patient for the appointment
-    const patient = patients.find(p => p.patient_id === (appointment.patient_id || appointment.patientId));
-    setSelectedPatient(patient || null);
+      return;
+    }
+    if (bookedSlotsForSelectedDoc.has(bookForm.time)) {
+      toast.error("Selected slot is already booked for this doctor.");
 
-    setFormData({
-      patient_id: appointment.patient_id || appointment.patientId || "",
-      staff_id: appointment.staff_id || appointment.staffId || "",
-      department_id: appointment.department_id || appointment.departmentId || "",
-      appointment_date: appointmentDate ? appointmentDate.split("T")[0] : "",
-      appointment_time: appointmentTime || "",
-      reason: appointment.reason || "",
-      notes: appointment.notes || "",
+      return;
+    }
+
+    const created = saasActions.bookAppointment({
+      patientId: bookForm.patientId,
+      doctorId: bookForm.doctorId,
+      departmentId: bookForm.departmentId || store.departments[0]?.id || "dept-gen",
+      date: bookForm.date,
+      time: bookForm.time,
+      appointmentType: bookForm.appointmentType,
+      reason: bookForm.reason.trim(),
+      notes: bookForm.notes.trim(),
+      checkInNow: bookForm.checkInNow,
     });
 
-    onOpen();
-  };
-
-  const handleSubmit = async () => {
-    console.log("Form data on submit:", formData);
-    console.log("Selected patient:", selectedPatient);
-    
-    try {
-      // Validate required fields
-      if (!formData.patient_id) {
-        toast.error("Lütfen bir hasta seçin");
-        return;
-      }
-      if (!formData.department_id) {
-        toast.error("Lütfen bir departman seçin");
-        return;
-      }
-      if (!formData.staff_id) {
-        toast.error("Lütfen bir doktor/personel seçin");
-        return;
-      }
-      if (!formData.appointment_date) {
-        toast.error("Lütfen randevu tarihini seçin");
-        return;
-      }
-      if (!formData.appointment_time) {
-        toast.error("Lütfen randevu saatini seçin");
-        return;
-      }
-      if (!formData.reason.trim()) {
-        toast.error("Lütfen randevu sebebini girin");
-        return;
-      }
-
-      // Convert form data to API format
-      const apiData = {
-        patient_id: formData.patient_id,
-        staff_id: formData.staff_id,
-        department_id: formData.department_id,
-        appointment_date: formData.appointment_date,
-        appointment_time: formData.appointment_time,
-        reason: formData.reason.trim(),
-        notes: formData.notes.trim(),
-      };
-
-      if (isAddMode) {
-        await appointmentsAPI.create(apiData);
-        toast.success("Randevu başarıyla oluşturuldu!");
-      } else {
-        const appointmentId = selectedAppointment!.appointment_id ||
-          selectedAppointment!._id ||
-          (selectedAppointment!.id ? selectedAppointment!.id.toString() : "");
-        
-        console.log("Updating appointment with ID:", appointmentId);
-        console.log("Selected appointment:", selectedAppointment);
-        
-        if (!appointmentId) {
-          toast.error("Randevu ID bulunamadı!");
-          return;
-        }
-        
-        await appointmentsAPI.update(appointmentId, apiData);
-        toast.success("Randevu başarıyla güncellendi!");
-      }
-      onClose();
-      loadAppointments();
-    } catch (error: any) {
-      console.error("Failed to save appointment:", error);
-      const errorMessage = error?.response?.data?.error || error?.message || "Randevu kaydedilirken bir hata oluştu";
-      toast.error(errorMessage);
-    }
-  };
-
-  const handleStatusChange = async (
-    appointmentId: string,
-    newStatus: "scheduled" | "completed" | "cancelled" | "no-show"
-  ) => {
-    try {
-      await appointmentsAPI.update(appointmentId, { status: newStatus });
-      toast.success(t("appointments.status_updated", { status: newStatus }));
-      loadAppointments();
-    } catch (error) {
-      console.error("Failed to update appointment status:", error);
-      toast.error(t("common.error_saving"));
-    }
-  };
-
-  const handleDeleteAppointment = async (appointmentId: string) => {
-    if (await confirmAction(t("appointments.delete_confirmation"))) {
-      try {
-        await appointmentsAPI.delete(appointmentId);
-        toast.success(t("appointments.appointment_deleted"));
-        loadAppointments();
-      } catch (error) {
-        console.error("Failed to delete appointment:", error);
-        toast.error(t("common.error_saving"));
-      }
-    }
-  };
-
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case "scheduled":
-        return "primary";
-      case "completed":
-        return "success";
-      case "cancelled":
-        return "danger";
-      case "no-show":
-        return "warning";
-      default:
-        return "default";
-    }
-  };
-
-  const getPatientName = (patientId: string) => {
-    console.log("Getting patient name for ID:", patientId);
-    console.log("Available patients:", patients);
-    
-    if (!Array.isArray(patients) || patients.length === 0) {
-      return "Loading...";
-    }
-    
-    const patient = patients.find(
-      (p) => (p.patient_id === patientId) || (p._id === patientId)
+    toast.success(
+      created.tokenNumber
+        ? `Booked & checked in (${created.tokenNumber}).`
+        : `Appointment scheduled for ${formatDate(created.date)} at ${created.time}.`
     );
-    
-    console.log("Found patient:", patient);
-    
-    if (patient) {
-      const name = patient.name || `${patient.first_name || patient.firstName || ""} ${patient.last_name || patient.lastName || ""}`.trim();
-      console.log("Patient name:", name);
-      return name || "İsimsiz Hasta";
-    }
-    
-    return "Bilinmeyen Hasta";
+    bookModal.onClose();
   };
 
-  const getStaffName = (staffId: string) => {
-    console.log("Getting staff name for ID:", staffId);
-    console.log("Available staff:", staff);
-    
-    if (!Array.isArray(staff) || staff.length === 0) {
-      return "Loading...";
-    }
-    
-    const staffMember = staff.find(
-      (s) => (s.staff_id === staffId) || (s._id === staffId)
-    );
-    
-    console.log("Found staff:", staffMember);
-    
-    if (staffMember) {
-      const name = staffMember.name || "İsimsiz Personel";
-      console.log("Staff name:", name);
-      return name;
-    }
-    
-    return "Bilinmeyen Personel";
-  };
+  const handleStartConsultation = (appointmentId: string) => {
+    const con = saasActions.startOpdConsultation(appointmentId);
 
-  const renderCell = (appointment: Appointment, columnKey: string) => {
-    switch (columnKey) {
-      case "patient":
-        const patientData = appointment.patient_id || appointment.patientId;
-        console.log("Patient data in table:", patientData);
-        
-        // If it's a populated object, use it directly
-        if (typeof patientData === 'object' && patientData !== null) {
-          const patientObj = patientData as any;
-          const firstName = patientObj.firstName || patientObj.first_name || "";
-          const lastName = patientObj.lastName || patientObj.last_name || "";
-          return `${firstName} ${lastName}`.trim() || "İsimsiz Hasta";
-        }
-        // If it's a string ID, use the lookup function
-        else if (typeof patientData === 'string') {
-          return getPatientName(patientData);
-        }
-        return "Bilinmeyen Hasta";
-        
-      case "staff":
-        const staffData = appointment.staff_id || appointment.staffId;
-        console.log("Staff data in table:", staffData);
-        
-        // If it's a populated object, use it directly
-        if (typeof staffData === 'object' && staffData !== null) {
-          const staffObj = staffData as any;
-          return staffObj.name || "İsimsiz Personel";
-        }
-        // If it's a string ID, use the lookup function
-        else if (typeof staffData === 'string') {
-          return getStaffName(staffData);
-        }
-        return "Bilinmeyen Personel";
-      case "datetime":
-        const appointmentDate =
-          appointment.appointment_date || appointment.appointmentDate;
-        const appointmentTime =
-          appointment.appointment_time || appointment.appointmentTime;
-        return (
-          <div>
-            <p>{formatDate(appointmentDate || "")}</p>
-            <p className="text-sm text-gray-500">{appointmentTime || ""}</p>
-          </div>
-        );
-      case "reason":
-        return appointment.reason || "N/A";
-      case "status":
-        return (
-          <Chip variant="flat" 
-            color={getStatusColor(appointment.status || "scheduled")} 
-            size="sm"
-            classNames={{
-              content: "text-xs font-medium"
-            }}
-         >
-            {appointment.status || "scheduled"}
-          </Chip>
-        );
-      case "actions":
-        const appointmentId =
-          appointment.appointment_id ||
-          appointment._id ||
-          (appointment.id ? appointment.id.toString() : "") ||
-          "";
-        return (
-          <div className="flex gap-2 items-center">
-            <Button isIconOnly
-              size="sm"
-              color="primary"
-              variant="light"
-              onPress={() => handleEditAppointment(appointment)}
-           >
-              <Edit size={16} />
-            </Button>
-            {canWrite('appointments') && (
-              <>
-                <Select
-                  size="sm"
-                  placeholder="Status"
-                  className="w-28 min-w-28"
-                  selectedKeys={appointment.status ? [appointment.status] : []}
-                  onSelectionChange={(keys) => {
-                    const newStatus = Array.from(keys)[0] as string;
-                    if (newStatus !== appointment.status) {
-                      handleStatusChange(appointmentId || "", newStatus as any);
-                    }
-                  }}
-                  classNames={{
-                    value: "text-xs",
-                    trigger: "min-h-unit-8"
-                  }}
-               >
-                  <SelectItem key="scheduled">
-                    {t("appointments.scheduled")}
-                  </SelectItem>
-                  <SelectItem key="completed">
-                    {t("appointments.completed")}
-                  </SelectItem>
-                  <SelectItem key="cancelled">
-                    {t("appointments.cancelled")}
-                  </SelectItem>
-                  <SelectItem key="no-show">
-                    {t("appointments.no_show")}
-                  </SelectItem>
-                </Select>
-                <Button isIconOnly
-                  size="sm"
-                  color="danger"
-                  variant="light"
-                  onPress={() => handleDeleteAppointment(appointmentId || "")}
-               >
-                  <Trash2 size={16} />
-                </Button>
-              </>
-            )}
-          </div>
-        );
-      default:
-        return appointment[columnKey as keyof Appointment];
+    if (con) {
+      toast.success(`OPD Consultation started (${con.tokenNumber || "Ready"}).`);
+      router.push(`/dashboard/opd?consultationId=${con.id}`);
     }
   };
 
-  const columns = [
-    { key: "patient", label: t("appointments.patient") },
-    { key: "staff", label: t("appointments.staff_member") },
-    {
-      key: "datetime",
-      label:
-        t("appointments.appointment_date") +
-        " & " +
-        t("appointments.appointment_time"),
-    },
-    { key: "reason", label: t("appointments.reason") },
-    { key: "status", label: t("common.status") },
-    { key: "actions", label: t("common.actions") },
-  ];
+  const shiftCursor = (deltaDays: number) => {
+    const d = new Date(cursorDate);
+
+    d.setDate(d.getDate() + deltaDays);
+    setCursorDate(d.toISOString().slice(0, 10));
+  };
+
+  // Week days around cursorDate
+  const weekDays = useMemo(() => {
+    const base = new Date(cursorDate);
+    const day = base.getDay();
+    const diffToMon = day === 0 ? -6 : 1 - day;
+    const monday = new Date(base);
+
+    monday.setDate(base.getDate() + diffToMon);
+
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(monday);
+
+      d.setDate(monday.getDate() + i);
+
+      return d.toISOString().slice(0, 10);
+    });
+  }, [cursorDate]);
+
+  // Month grid cells
+  const monthCells = useMemo(() => {
+    const d = new Date(cursorDate);
+    const year = d.getFullYear();
+    const month = d.getMonth();
+    const firstDay = new Date(year, month, 1);
+    const lastDay = new Date(year, month + 1, 0);
+    const padStart = (firstDay.getDay() + 6) % 7; // Mon = 0
+    const cells: Array<{ iso: string | null; label: string }> = [];
+
+    for (let i = 0; i < padStart; i++) cells.push({ iso: null, label: "" });
+    for (let dayNum = 1; dayNum <= lastDay.getDate(); dayNum++) {
+      const iso = `${year}-${String(month + 1).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
+
+      cells.push({ iso, label: String(dayNum) });
+    }
+
+    return { cells, title: firstDay.toLocaleDateString("en-US", { month: "long", year: "numeric" }) };
+  }, [cursorDate]);
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            {t("appointments.title")}
-          </h1>
-          <p className="text-sm text-foreground-500 mt-1">
-            {t("appointments.subtitle")}
-          </p>
-        </div>
-        <Button color="primary" onPress={handleAddAppointment}>
-          <Calendar className="mr-2" size={20} />
-          {t("appointments.schedule_appointment")}
-        </Button>
+      <PageHeader
+        actions={
+          <Button
+            color="primary"
+            size="sm"
+            startContent={<CalendarPlus className="h-4 w-4" />}
+            onPress={() => openBookModal()}
+          >
+            Book Appointment
+          </Button>
+        }
+        badge={`${waitingQueue.length} in active queue`}
+        breadcrumbs={[
+          { label: "Dashboard", href: "/dashboard" },
+          { label: "Appointment Management" },
+        ]}
+        subtitle="Schedule outpatient slots, manage Day/Week/Month calendars, generate queue tokens, and hand off directly to OPD."
+        title="Appointment Management"
+      />
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <MetricCard
+          icon={<CalendarIcon size={16} />}
+          label="Today's Appointments"
+          subtitle={formatDate(todayIso)}
+          tone="primary"
+          value={stats.todayTotal}
+        />
+        <MetricCard
+          icon={<Ticket size={16} />}
+          label="Waiting Queue"
+          subtitle="Checked-in with tokens"
+          tone="warning"
+          value={stats.waiting}
+        />
+        <MetricCard
+          icon={<Stethoscope size={16} />}
+          label="In Consultation"
+          subtitle="Active OPD rooms"
+          tone="default"
+          value={stats.inConsult}
+        />
+        <MetricCard
+          icon={<CheckCircle2 size={16} />}
+          label="Completed Today"
+          subtitle="Signed-off encounters"
+          tone="success"
+          value={stats.completed}
+        />
       </div>
 
-      <DataSummary entity="appointments" loading={loading} />
+      <Tabs aria-label="Appointment views" color="primary" variant="underlined">
+        <Tab key="list" title={`All Appointments (${filteredAppointments.length})`}>
+          <div className="mt-4 space-y-4">
+            <Card className="border border-default-200 shadow-none">
+              <CardBody className="flex flex-wrap items-center gap-3 p-4">
+                <SearchInput
+                  className="w-full sm:w-80"
+                  placeholder="Search patient, doctor, token (TKN-...), or reason..."
+                  value={search}
+                  onValueChange={setSearch}
+                />
+                <FilterDropdown
+                  label="Status"
+                  options={[
+                    { value: "ALL", label: "All Statuses" },
+                    ...ALL_STATUSES.map((s) => ({ value: s, label: s })),
+                  ]}
+                  value={statusFilter}
+                  onChange={setStatusFilter}
+                />
+                <FilterDropdown
+                  label="Doctor"
+                  options={[
+                    { value: "ALL", label: "All Doctors" },
+                    ...store.doctors.map((d) => ({ value: d.id, label: d.name })),
+                  ]}
+                  value={doctorFilter}
+                  onChange={setDoctorFilter}
+                />
+              </CardBody>
+            </Card>
 
-      {/* Search and Filters */}
-      <Card>
-        <CardBody className="p-6">
-          <div className="flex flex-col sm:flex-row gap-4">
-            <Input
-              placeholder={t("appointments.search_placeholder")}
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="flex-1"
-              startContent={<Search size={16} />}
-            />
-            <Select
-              placeholder={t("appointments.filter_by_status")}
-              className="sm:w-48"
-              selectedKeys={statusFilter !== "all" ? [statusFilter] : []}
-              onSelectionChange={(keys) => {
-                const selectedKey = Array.from(keys)[0] as string;
-                setStatusFilter(selectedKey || "all");
-              }}
-           >
-              <SelectItem key="all">{t("appointments.all_status")}</SelectItem>
-              <SelectItem key="scheduled">
-                {t("appointments.scheduled")}
-              </SelectItem>
-              <SelectItem key="completed">
-                {t("appointments.completed")}
-              </SelectItem>
-              <SelectItem key="cancelled">
-                {t("appointments.cancelled")}
-              </SelectItem>
-              <SelectItem key="no-show">{t("appointments.no_show")}</SelectItem>
-            </Select>
+            <Card className="border border-default-200 shadow-none">
+              <CardBody className="p-0">
+                {filteredAppointments.length === 0 ? (
+                  <EmptyState
+                    action={
+                      <Button color="primary" size="sm" onPress={() => openBookModal()}>
+                        Book Appointment
+                      </Button>
+                    }
+                    description="No appointments matched your filters."
+                    icon={<CalendarIcon size={20} />}
+                    title="No appointments found"
+                  />
+                ) : (
+                  <Table aria-label="Appointments list" removeWrapper>
+                    <TableHeader>
+                      <TableColumn>DATE / TIME</TableColumn>
+                      <TableColumn>PATIENT</TableColumn>
+                      <TableColumn>DOCTOR & DEPT</TableColumn>
+                      <TableColumn>TYPE / REASON</TableColumn>
+                      <TableColumn>TOKEN</TableColumn>
+                      <TableColumn>STATUS</TableColumn>
+                      <TableColumn align="end">ACTIONS</TableColumn>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredAppointments.map((a) => {
+                        const pat = store.patients.find((p) => p.id === a.patientId);
+                        const doc = store.doctors.find((d) => d.id === a.doctorId);
+
+                        return (
+                          <TableRow key={a.id}>
+                            <TableCell>
+                              <p className="text-sm font-semibold text-foreground">{formatDate(a.date)}</p>
+                              <p className="text-xs text-default-500">{a.time}</p>
+                            </TableCell>
+                            <TableCell>
+                              <button
+                                className="text-left hover:underline"
+                                type="button"
+                                onClick={() => router.push(`/dashboard/patients/${a.patientId}`)}
+                              >
+                                <p className="text-sm font-semibold text-foreground">
+                                  {pat ? `${pat.firstName} ${pat.lastName}` : a.patientId}
+                                </p>
+                                <p className="font-mono text-[11px] text-default-400">
+                                  {pat?.patientCode}
+                                </p>
+                              </button>
+                            </TableCell>
+                            <TableCell>
+                              <p className="text-sm text-foreground">{doc?.name ?? a.doctorId}</p>
+                              <p className="text-xs text-default-500">{doc?.departmentName}</p>
+                            </TableCell>
+                            <TableCell>
+                              <p className="text-xs font-medium text-foreground">{a.appointmentType}</p>
+                              <p className="max-w-[200px] truncate text-xs text-default-500">{a.reason}</p>
+                            </TableCell>
+                            <TableCell>
+                              {a.tokenNumber ? (
+                                <span className="rounded bg-primary/10 px-2 py-0.5 font-mono text-xs font-semibold text-primary">
+                                  {a.tokenNumber}
+                                </span>
+                              ) : (
+                                <span className="text-xs text-default-400">—</span>
+                              )}
+                            </TableCell>
+                            <TableCell>
+                              <StatusBadge status={a.status} />
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex flex-wrap items-center justify-end gap-1">
+                                {(a.status === "Scheduled" || a.status === "Confirmed") && (
+                                  <Button
+                                    color="warning"
+                                    size="sm"
+                                    variant="flat"
+                                    onPress={() => {
+                                      saasActions.updateAppointmentStatus(a.id, "Waiting");
+                                      toast.success("Patient checked in and added to waiting queue.");
+                                    }}
+                                  >
+                                    Check In
+                                  </Button>
+                                )}
+                                {a.status !== "Completed" && a.status !== "Cancelled" && (
+                                  <Button
+                                    color="primary"
+                                    size="sm"
+                                    startContent={<Play className="h-3 w-3" />}
+                                    variant="flat"
+                                    onPress={() => handleStartConsultation(a.id)}
+                                  >
+                                    OPD
+                                  </Button>
+                                )}
+                                {a.status !== "Completed" && a.status !== "Cancelled" && (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      variant="light"
+                                      onPress={() => {
+                                        setSelectedAppt(a);
+                                        setReschedForm({ date: a.date, time: a.time });
+                                        reschedModal.onOpen();
+                                      }}
+                                    >
+                                      Reschedule
+                                    </Button>
+                                    <Button
+                                      color="danger"
+                                      isIconOnly
+                                      size="sm"
+                                      variant="light"
+                                      onPress={() => {
+                                        setSelectedAppt(a);
+                                        cancelModal.onOpen();
+                                      }}
+                                    >
+                                      <XCircle className="h-4 w-4" />
+                                    </Button>
+                                  </>
+                                )}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                )}
+              </CardBody>
+            </Card>
           </div>
-        </CardBody>
-      </Card>
+        </Tab>
 
-      {/* Appointments Table */}
-      <Card>
-        <CardBody className="p-0">
-          <Table 
-            aria-label="Appointments table" removeWrapper isHeaderSticky classNames={{ base: "overflow-x-auto", table: "min-w-[44rem]", th: "h-10 bg-default-50 text-xs font-medium text-foreground-500 first:rounded-none last:rounded-none", td: "py-3 border-b border-divider group-data-[last=true]:border-b-0", tr: "transition-colors hover:bg-default-50" }}>
-            <TableHeader>
-              {columns.map((column) => (
-                <TableColumn key={column.key}>{column.label}</TableColumn>
-              ))}
-            </TableHeader>
-            <TableBody>
-              {Array.isArray(appointments) && appointments.length > 0 ? (
-                appointments.map((appointment) => (
-                  <TableRow key={appointment.id || appointment.appointment_id}>
-                    {columns.map((column) => (
-                      <TableCell key={column.key}>
-                        {renderCell(appointment, column.key)}
-                      </TableCell>
-                    ))}
-                  </TableRow>
-                ))
-              ) : (
-                <TableRow>
-                  <TableCell
-                    colSpan={columns.length}
-                    className="text-center py-8"
-                 >
-                    {loading
-                      ? t("appointments.loading_appointments")
-                      : t("appointments.no_appointments")}
-                  </TableCell>
-                </TableRow>
+        <Tab key="calendar" title="Calendar (Day / Week / Month)">
+          <Card className="mt-4 border border-default-200 shadow-none">
+            <CardHeader className="flex flex-wrap items-center justify-between gap-3 border-b border-default-100 px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="bordered"
+                  onPress={() => shiftCursor(calendarMode === "day" ? -1 : calendarMode === "week" ? -7 : -30)}
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
+                <span className="min-w-[160px] text-center text-sm font-semibold">
+                  {calendarMode === "month"
+                    ? monthCells.title
+                    : calendarMode === "week"
+                      ? `${formatDate(weekDays[0])} — ${formatDate(weekDays[6])}`
+                      : formatDate(cursorDate)}
+                </span>
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="bordered"
+                  onPress={() => shiftCursor(calendarMode === "day" ? 1 : calendarMode === "week" ? 7 : 30)}
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+                <Button size="sm" variant="light" onPress={() => setCursorDate(todayIso)}>
+                  Today
+                </Button>
+              </div>
+
+              <div className="flex rounded-lg border border-default-200 p-0.5">
+                {(["day", "week", "month"] as const).map((mode) => (
+                  <Button
+                    key={mode}
+                    className="capitalize"
+                    color={calendarMode === mode ? "primary" : "default"}
+                    size="sm"
+                    variant={calendarMode === mode ? "flat" : "light"}
+                    onPress={() => setCalendarMode(mode)}
+                  >
+                    {mode}
+                  </Button>
+                ))}
+              </div>
+            </CardHeader>
+
+            <CardBody className="p-5">
+              {calendarMode === "day" && (
+                <div className="space-y-2">
+                  {TIME_SLOTS.map((slot) => {
+                    const slotAppts = store.appointments.filter(
+                      (a) => a.date === cursorDate && a.time === slot
+                    );
+
+                    return (
+                      <div
+                        key={slot}
+                        className="flex flex-col gap-2 rounded-lg border border-default-200 p-3 sm:flex-row sm:items-center"
+                      >
+                        <div className="flex w-24 items-center gap-1.5 text-xs font-semibold text-default-500">
+                          <Clock className="h-3.5 w-3.5" />
+                          <span>{slot}</span>
+                        </div>
+                        <div className="flex flex-1 flex-wrap gap-2">
+                          {slotAppts.length === 0 ? (
+                            <button
+                              className="text-xs text-default-400 hover:text-primary"
+                              type="button"
+                              onClick={() => openBookModal(cursorDate, slot)}
+                            >
+                              + Open slot — click to book
+                            </button>
+                          ) : (
+                            slotAppts.map((a) => {
+                              const pat = store.patients.find((p) => p.id === a.patientId);
+                              const doc = store.doctors.find((d) => d.id === a.doctorId);
+
+                              return (
+                                <div
+                                  key={a.id}
+                                  className="flex items-center gap-3 rounded-lg border border-primary/20 bg-primary/5 px-3 py-1.5"
+                                >
+                                  <div>
+                                    <p className="text-xs font-semibold text-foreground">
+                                      {pat ? `${pat.firstName} ${pat.lastName}` : a.patientId}{" "}
+                                      {a.tokenNumber && `(${a.tokenNumber})`}
+                                    </p>
+                                    <p className="text-[11px] text-default-500">
+                                      {doc?.name} · {a.reason}
+                                    </p>
+                                  </div>
+                                  <StatusBadge status={a.status} />
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
-            </TableBody>
-          </Table>
 
-          {Array.isArray(appointments) && appointments.length > 0 && (
-            <div className="flex justify-center p-4">
-              <Pagination
-                total={totalPages}
-                page={currentPage}
-                onChange={setCurrentPage}
+              {calendarMode === "week" && (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-7">
+                  {weekDays.map((iso) => {
+                    const dayAppts = store.appointments
+                      .filter((a) => a.date === iso)
+                      .sort((a, b) => a.time.localeCompare(b.time));
+                    const isToday = iso === todayIso;
+
+                    return (
+                      <div
+                        key={iso}
+                        className={`min-h-[220px] rounded-lg border p-2.5 ${
+                          isToday ? "border-primary bg-primary/5" : "border-default-200"
+                        }`}
+                      >
+                        <div className="mb-2 flex items-center justify-between border-b border-default-100 pb-1.5">
+                          <span className="text-xs font-semibold">{formatDate(iso)}</span>
+                          <button
+                            className="text-xs font-bold text-primary"
+                            type="button"
+                            onClick={() => openBookModal(iso)}
+                          >
+                            +
+                          </button>
+                        </div>
+                        <div className="space-y-1.5">
+                          {dayAppts.length === 0 ? (
+                            <p className="text-[11px] text-default-400">No bookings</p>
+                          ) : (
+                            dayAppts.map((a) => {
+                              const pat = store.patients.find((p) => p.id === a.patientId);
+
+                              return (
+                                <div
+                                  key={a.id}
+                                  className="rounded border border-default-200 bg-background p-1.5 text-[11px]"
+                                >
+                                  <p className="font-semibold text-foreground">
+                                    {a.time} · {pat?.firstName ?? "Patient"}
+                                  </p>
+                                  <p className="truncate text-default-500">{a.appointmentType}</p>
+                                  <div className="mt-1">
+                                    <StatusBadge status={a.status} />
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {calendarMode === "month" && (
+                <div>
+                  <div className="mb-2 grid grid-cols-7 gap-2 text-center text-xs font-semibold text-default-500">
+                    {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
+                      <div key={d}>{d}</div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-7 gap-2">
+                    {monthCells.cells.map((cell, idx) => {
+                      if (!cell.iso) {
+                        return <div key={`empty-${idx}`} className="h-24 rounded-lg bg-default-50/40" />;
+                      }
+                      const dayAppts = store.appointments.filter((a) => a.date === cell.iso);
+                      const isToday = cell.iso === todayIso;
+
+                      return (
+                        <button
+                          key={cell.iso}
+                          className={`flex h-24 flex-col items-start justify-between rounded-lg border p-2 text-left transition-colors hover:border-primary ${
+                            isToday ? "border-primary bg-primary/5" : "border-default-200"
+                          }`}
+                          type="button"
+                          onClick={() => {
+                            setCursorDate(cell.iso!);
+                            setCalendarMode("day");
+                          }}
+                        >
+                          <span className="text-xs font-semibold text-foreground">{cell.label}</span>
+                          {dayAppts.length > 0 && (
+                            <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                              {dayAppts.length} appt{dayAppts.length > 1 ? "s" : ""}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </CardBody>
+          </Card>
+        </Tab>
+
+        <Tab key="queue" title={`Waiting Queue & Tokens (${waitingQueue.length})`}>
+          <div className="mt-4">
+            {waitingQueue.length === 0 ? (
+              <EmptyState
+                action={
+                  <Button color="primary" size="sm" onPress={() => openBookModal()}>
+                    Book Walk-in & Check In
+                  </Button>
+                }
+                description="Check in scheduled appointments to generate OPD queue tokens."
+                icon={<Users size={20} />}
+                title="Waiting queue is currently clear"
               />
-            </div>
-          )}
-        </CardBody>
-      </Card>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {waitingQueue.map((a) => {
+                  const pat = store.patients.find((p) => p.id === a.patientId);
+                  const doc = store.doctors.find((d) => d.id === a.doctorId);
 
-      {/* Add/Edit Appointment Modal */}
-      <Modal
-        isOpen={isOpen}
-        onClose={onClose}
-        size="2xl"
-        scrollBehavior="inside"
-     >
+                  return (
+                    <Card key={a.id} className="border border-default-200 shadow-none">
+                      <CardBody className="space-y-4 p-5">
+                        <div className="flex items-start justify-between">
+                          <div className="rounded-lg bg-primary/10 px-3 py-1.5 text-center">
+                            <span className="block text-[10px] font-semibold uppercase text-primary/70">
+                              TOKEN
+                            </span>
+                            <span className="font-mono text-lg font-bold text-primary">
+                              {a.tokenNumber || "TKN"}
+                            </span>
+                          </div>
+                          <StatusBadge status={a.status} />
+                        </div>
+
+                        <div>
+                          <p className="text-base font-semibold text-foreground">
+                            {pat ? `${pat.firstName} ${pat.lastName}` : a.patientId}
+                          </p>
+                          <p className="text-xs text-default-500">
+                            {pat?.patientCode} · {a.appointmentType} · Slot {a.time}
+                          </p>
+                          <p className="mt-1 text-xs text-default-600">{a.reason}</p>
+                        </div>
+
+                        <div className="rounded-lg bg-default-50 p-2.5 text-xs">
+                          <span className="font-semibold text-foreground">{doc?.name}</span>
+                          <span className="text-default-500"> · {doc?.room} ({doc?.departmentName})</span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2">
+                          {a.status === "Checked-in" && (
+                            <Button
+                              size="sm"
+                              variant="flat"
+                              onPress={() => saasActions.updateAppointmentStatus(a.id, "Waiting")}
+                            >
+                              Move to Waiting
+                            </Button>
+                          )}
+                          <Button
+                            className="flex-1"
+                            color="primary"
+                            size="sm"
+                            startContent={<Stethoscope className="h-3.5 w-3.5" />}
+                            onPress={() => handleStartConsultation(a.id)}
+                          >
+                            {a.status === "In consultation" ? "Resume OPD" : "Start Consultation"}
+                          </Button>
+                        </div>
+                      </CardBody>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </Tab>
+      </Tabs>
+
+      {/* Book Appointment Modal */}
+      <Modal isOpen={bookModal.isOpen} scrollBehavior="inside" size="xl" onClose={bookModal.onClose}>
         <ModalContent>
-          <ModalHeader>
-            {isAddMode
-              ? t("appointments.schedule_new_appointment")
-              : t("appointments.edit_appointment")}
-          </ModalHeader>
-          <ModalBody>
-            <div className="space-y-4">
-              {/* Hasta seçimi - tek satırda büyük */}
-              <div className="w-full">
-                <PatientAutocomplete
-                  label={t("appointments.patient")}
-                  placeholder={t("appointments.search_patient_placeholder")}
-                  value={selectedPatient ? `${selectedPatient.firstName || selectedPatient.first_name} ${selectedPatient.lastName || selectedPatient.last_name} (TC: ${selectedPatient.tcNumber || selectedPatient.tc_number})` : ""}
-                  onSelect={(patient) => {
-                    console.log("Patient selected in form:", patient);
-                    setSelectedPatient(patient);
-                    const patientId = patient.patient_id || patient._id || "";
-                    console.log("Setting patient_id:", patientId);
-                    setFormData({ ...formData, patient_id: patientId });
-                  }}
-                  isRequired
-                  errorMessage={!formData.patient_id ? t("appointments.patient_required") : ""}
-                />
-              </div>
+          <ModalHeader>Book Outpatient Appointment</ModalHeader>
+          <ModalBody className="space-y-3">
+            <Select
+              isRequired
+              label="Select Patient"
+              selectedKeys={bookForm.patientId ? [bookForm.patientId] : []}
+              onSelectionChange={(keys) => {
+                const val = String(Array.from(keys)[0] || "");
 
-              {/* Diğer alanlar - grid yapısında */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                if (val) setBookForm((f) => ({ ...f, patientId: val }));
+              }}
+            >
+              {store.patients.map((p) => (
+                <SelectItem key={p.id}>
+                  {`${p.patientCode} — ${p.firstName} ${p.lastName} (${p.phone})`}
+                </SelectItem>
+              ))}
+            </Select>
 
-                <Select labelPlacement="outside" variant="bordered"
-                  label="Departman"
-                  placeholder="Departman seçin"
-                  selectionMode="single"
-                  selectedKeys={formData.department_id ? [formData.department_id] : []}
-                  onSelectionChange={(keys) => {
-                    const selectedKey = Array.from(keys)[0] as string;
-                    console.log("Department selected:", selectedKey);
-                    setFormData({ 
-                      ...formData, 
-                      department_id: selectedKey || "",
-                      staff_id: "" // Reset staff selection when department changes
-                    });
-                  }}
-                  isRequired
-                  errorMessage={!formData.department_id ? "Lütfen bir departman seçin" : ""}
-                  className="w-full"
-               >
-                  {Array.isArray(departments) && departments.length > 0 ? (
-                    departments
-                      .filter(dept => dept.status === 'active')
-                      .map((department) => (
-                        <SelectItem 
-                          key={department.department_id || department._id}
-                       >
-                          {department.name}
-                        </SelectItem>
-                      ))
-                  ) : (
-                    <SelectItem key="loading" isDisabled>
-                      Departmanlar yükleniyor...
-                    </SelectItem>
-                  )}
-                </Select>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Select
+                label="Department"
+                selectedKeys={bookForm.departmentId ? [bookForm.departmentId] : []}
+                onSelectionChange={(keys) => {
+                  const deptId = String(Array.from(keys)[0] || "");
+                  const docInDept = store.doctors.find((d) => d.departmentId === deptId);
 
-                <Select labelPlacement="outside" variant="bordered"
-                  label={t("appointments.staff_member")}
-                  placeholder={formData.department_id ? "Doktor/Personel seçin" : "Önce departman seçin"}
-                  selectionMode="single"
-                  selectedKeys={(() => {
-                    const keys = formData.staff_id ? [formData.staff_id] : [];
-                    console.log("Staff dropdown selectedKeys:", {
-                      staff_id: formData.staff_id,
-                      keys: keys,
-                      keysSet: new Set(keys)
-                    });
-                    return keys;
-                  })()}
-                  onSelectionChange={(keys) => {
-                    console.log("Staff selection changed:");
-                    console.log("- Raw keys:", keys);
-                    console.log("- Keys type:", typeof keys);
-                    console.log("- Keys constructor:", keys.constructor.name);
-                    console.log("- Keys size:", keys instanceof Set ? keys.size : 'not a set');
-                    
-                    if (keys === "all") return;
-                    
-                    const selectedKey = Array.from(keys as Set<string>)[0];
-                    console.log("- Converted selected key:", selectedKey);
-                    console.log("- Current staff_id:", formData.staff_id);
-                    
-                    if (selectedKey && selectedKey !== formData.staff_id && selectedKey !== "no-staff") {
-                      const newFormData = { ...formData, staff_id: selectedKey };
-                      console.log("- Updating form data:", newFormData);
-                      setFormData(newFormData);
-                    }
-                  }}
-                  isRequired
-                  isDisabled={!formData.department_id}
-                  errorMessage={!formData.staff_id ? "Lütfen bir doktor/personel seçin" : ""}
-                  className="w-full"
-               >
-                  {(() => {
-                    console.log("Rendering staff dropdown...");
-                    console.log("Staff array:", staff);
-                    console.log("Staff length:", staff?.length);
-                    console.log("Selected department_id:", formData.department_id);
-                    
-                    if (!Array.isArray(staff) || staff.length === 0) {
-                      console.log("No staff data available");
-                      return (
-                        <SelectItem key="loading" isDisabled>
-                          Personel yükleniyor...
-                        </SelectItem>
-                      );
-                    }
-                    
-                    if (!formData.department_id) {
-                      console.log("No department selected");
-                      return (
-                        <SelectItem key="no-dept" isDisabled>
-                          Önce departman seçin
-                        </SelectItem>
-                      );
-                    }
-                    
-                    const filteredStaff = staff.filter(staffMember => {
-                      console.log(`Checking staff: ${staffMember.name}, dept: ${staffMember.department_id}, status: ${staffMember.status}`);
-                      return staffMember.status === 'active' && 
-                             staffMember.department_id === formData.department_id;
-                    });
-                    
-                    console.log("Filtered staff:", filteredStaff);
-                    
-                    if (filteredStaff.length === 0) {
-                      return (
-                        <SelectItem key="no-staff" isDisabled>
-                          Bu departmanda personel bulunamadı
-                        </SelectItem>
-                      );
-                    }
-                    
-                    return filteredStaff.map((staffMember) => {
-                      // Tutarlı key kullanımı: önce _id, sonra staff_id
-                      const itemKey = (staffMember._id || staffMember.staff_id || "").toString();
-                      const displayText = `${staffMember.name} (${staffMember.role})${
-                        staffMember.specialization ? ` - ${staffMember.specialization}` : ''
-                      }`;
-                      
-                      console.log(`Creating SelectItem:`, {
-                        name: staffMember.name,
-                        key: itemKey,
-                        _id: staffMember._id,
-                        staff_id: staffMember.staff_id,
-                        displayText
-                      });
-                      
-                      return (
-                        <SelectItem 
-                          key={itemKey}
-                       >
-                          {displayText}
-                        </SelectItem>
-                      );
-                    });
-                  })()}
-                </Select>
+                  setBookForm((f) => ({
+                    ...f,
+                    departmentId: deptId,
+                    doctorId: docInDept?.id || f.doctorId,
+                  }));
+                }}
+              >
+                {store.departments.map((d) => (
+                  <SelectItem key={d.id}>{d.name}</SelectItem>
+                ))}
+              </Select>
 
-                <DatePicker labelPlacement="outside" variant="bordered"
-                  label={t("appointments.appointment_date")}
-                  value={
-                    formData.appointment_date
-                      ? parseDate(formData.appointment_date.split('T')[0])
-                      : null
-                  }
-                  onChange={(value: any) => {
-                    if (value) {
-                      const dateString = `${value.year}-${String(value.month).padStart(2, '0')}-${String(value.day).padStart(2, '0')}`;
-                      setFormData({ ...formData, appointment_date: dateString });
-                    } else {
-                      setFormData({ ...formData, appointment_date: "" });
-                    }
-                  }}
-                  isRequired
-                  errorMessage={!formData.appointment_date ? "Lütfen bir tarih seçin" : ""}
-                  description="Randevu tarihini seçin"
-                  className="w-full"
-                  minValue={parseDate(new Date().toISOString().split('T')[0])}
-                />
-
-                <TimeWheelPicker
-                  label={t("appointments.appointment_time")}
-                  value={formData.appointment_time}
-                  onChange={(timeValue) => {
-                    console.log("Time selected:", timeValue);
-                    setFormData({ ...formData, appointment_time: timeValue });
-                  }}
-                  isRequired
-                  errorMessage={!formData.appointment_time ? "Lütfen bir saat seçin" : ""}
-                  description="Randevu saatini seçin (09:00-17:00 arası)"
-                  min="09:00"
-                  max="17:00"
-                  className="w-full"
-                />
-              </div>
-
-              {/* Tam genişlik alanlar */}
-              <Input labelPlacement="outside" variant="bordered"
-                label={t("appointments.reason")}
-                value={formData.reason}
-                onChange={(e) =>
-                  setFormData({ ...formData, reason: e.target.value })
-                }
-                placeholder="Örn: Rutin kontrol, şikayet muayenesi..."
+              <Select
                 isRequired
-                errorMessage={!formData.reason ? "Lütfen randevu sebebini girin" : ""}
-                description="Randevu sebebini kısaca açıklayın"
+                label="Attending Doctor"
+                selectedKeys={bookForm.doctorId ? [bookForm.doctorId] : []}
+                onSelectionChange={(keys) => {
+                  const val = String(Array.from(keys)[0] || "");
+
+                  if (val) setBookForm((f) => ({ ...f, doctorId: val }));
+                }}
+              >
+                {doctorsForDepartment.map((d) => (
+                  <SelectItem key={d.id}>{`${d.name} (${d.speciality})`}</SelectItem>
+                ))}
+              </Select>
+
+              <Input
+                isRequired
+                label="Appointment Date"
+                type="date"
+                value={bookForm.date}
+                onValueChange={(v) => setBookForm((f) => ({ ...f, date: v }))}
               />
 
-              <Textarea minRows={3} labelPlacement="outside" variant="bordered"
-                label={t("common.notes")}
-                value={formData.notes}
-                onChange={(e) =>
-                  setFormData({ ...formData, notes: e.target.value })
-                }
-                placeholder={t("appointments.notes_placeholder")}
-                rows={3}
-              />
+              <Select
+                isRequired
+                label="Available Time Slot"
+                selectedKeys={[bookForm.time]}
+                onSelectionChange={(keys) => {
+                  const val = String(Array.from(keys)[0] || "10:00");
+
+                  setBookForm((f) => ({ ...f, time: val }));
+                }}
+              >
+                {TIME_SLOTS.map((slot) => {
+                  const taken = bookedSlotsForSelectedDoc.has(slot);
+
+                  return (
+                    <SelectItem key={slot} isDisabled={taken}>
+                      {taken ? `${slot} (Booked)` : slot}
+                    </SelectItem>
+                  );
+                })}
+              </Select>
             </div>
+
+            <Select
+              label="Appointment Type"
+              selectedKeys={[bookForm.appointmentType]}
+              onSelectionChange={(keys) => {
+                const val = Array.from(keys)[0] as AppointmentType;
+
+                if (val) setBookForm((f) => ({ ...f, appointmentType: val }));
+              }}
+            >
+              {APPOINTMENT_TYPES.map((t) => (
+                <SelectItem key={t}>{t}</SelectItem>
+              ))}
+            </Select>
+
+            <Input
+              isRequired
+              label="Reason for Visit"
+              placeholder="e.g. Follow-up blood pressure check"
+              value={bookForm.reason}
+              onValueChange={(v) => setBookForm((f) => ({ ...f, reason: v }))}
+            />
+
+            <Textarea
+              label="Triage / Reception Notes (Optional)"
+              minRows={2}
+              value={bookForm.notes}
+              onValueChange={(v) => setBookForm((f) => ({ ...f, notes: v }))}
+            />
+
+            <Checkbox
+              isSelected={bookForm.checkInNow}
+              size="sm"
+              onValueChange={(v) => setBookForm((f) => ({ ...f, checkInNow: v }))}
+            >
+              Check in immediately and issue OPD queue token (Walk-in mode)
+            </Checkbox>
           </ModalBody>
           <ModalFooter>
-            <Button variant="flat" onPress={onClose}>
-              {t("common.cancel")}
+            <Button variant="light" onPress={bookModal.onClose}>
+              Cancel
             </Button>
-            <Button color="primary" onPress={handleSubmit}>
-              {isAddMode
-                ? t("appointments.schedule_appointment")
-                : t("appointments.update_appointment")}
+            <Button color="primary" onPress={handleBookSubmit}>
+              Confirm Booking
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      {/* Reschedule Modal */}
+      <Modal isOpen={reschedModal.isOpen} onClose={reschedModal.onClose}>
+        <ModalContent>
+          <ModalHeader className="flex items-center gap-2">
+            <CalendarClock className="h-4 w-4 text-primary" />
+            <span>Reschedule Appointment</span>
+          </ModalHeader>
+          <ModalBody className="space-y-3">
+            <Input
+              label="New Date"
+              type="date"
+              value={reschedForm.date}
+              onValueChange={(v) => setReschedForm((r) => ({ ...r, date: v }))}
+            />
+            <Select
+              label="New Time Slot"
+              selectedKeys={[reschedForm.time]}
+              onSelectionChange={(keys) => {
+                const val = String(Array.from(keys)[0] || "10:00");
+
+                setReschedForm((r) => ({ ...r, time: val }));
+              }}
+            >
+              {TIME_SLOTS.map((s) => (
+                <SelectItem key={s}>{s}</SelectItem>
+              ))}
+            </Select>
+          </ModalBody>
+          <ModalFooter>
+            <Button variant="light" onPress={reschedModal.onClose}>
+              Cancel
+            </Button>
+            <Button
+              color="primary"
+              onPress={() => {
+                if (selectedAppt && reschedForm.date) {
+                  saasActions.rescheduleAppointment(selectedAppt.id, reschedForm.date, reschedForm.time);
+                  toast.success("Appointment rescheduled.");
+                  reschedModal.onClose();
+                }
+              }}
+            >
+              Save New Slot
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+
+      {/* Cancel Confirmation Modal */}
+      <Modal isOpen={cancelModal.isOpen} onClose={cancelModal.onClose}>
+        <ModalContent>
+          <ModalHeader>Cancel Appointment?</ModalHeader>
+          <ModalBody>
+            <p className="text-sm text-default-600">
+              Are you sure you want to cancel this scheduled visit? The slot will reopen for other patients.
+            </p>
+          </ModalBody>
+          <ModalFooter>
+            <Button variant="light" onPress={cancelModal.onClose}>
+              Keep Appointment
+            </Button>
+            <Button
+              color="danger"
+              onPress={() => {
+                if (selectedAppt) {
+                  saasActions.updateAppointmentStatus(selectedAppt.id, "Cancelled");
+                  toast.success("Appointment cancelled.");
+                  cancelModal.onClose();
+                }
+              }}
+            >
+              Confirm Cancellation
             </Button>
           </ModalFooter>
         </ModalContent>
       </Modal>
     </div>
+  );
+}
+
+export default function AppointmentsPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-sm text-default-500">Loading appointments...</div>}>
+      <AppointmentsContent />
+    </Suspense>
   );
 }

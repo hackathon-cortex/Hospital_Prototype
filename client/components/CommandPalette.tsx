@@ -31,25 +31,28 @@ interface CommandPaletteProps {
 }
 
 // where you can go (needs "<resource>.view")
-const PAGES: { path: string; resource?: string; nav: string; icon: React.ReactNode }[] = [
-  { path: "/dashboard", nav: "dashboard", icon: <Home size={16} /> },
-  { path: "/dashboard/patients", resource: "patients", nav: "patients", icon: <Users size={16} /> },
-  { path: "/dashboard/appointments", resource: "appointments", nav: "appointments", icon: <Calendar size={16} /> },
-  { path: "/dashboard/visits", resource: "visits", nav: "visits", icon: <ClipboardList size={16} /> },
-  { path: "/dashboard/medical-records", resource: "treatments", nav: "medical_records", icon: <FileText size={16} /> },
-  { path: "/dashboard/tests", resource: "tests", nav: "tests", icon: <FlaskConical size={16} /> },
-  { path: "/dashboard/treatments", resource: "treatments", nav: "treatments", icon: <HeartPulse size={16} /> },
-  { path: "/dashboard/prescriptions", resource: "prescriptions", nav: "prescriptions", icon: <Pill size={16} /> },
-  { path: "/dashboard/surgeries", resource: "surgeries", nav: "surgeries", icon: <Scissors size={16} /> },
-  { path: "/dashboard/staff", resource: "staff", nav: "staff", icon: <Stethoscope size={16} /> },
-  { path: "/dashboard/departments", resource: "departments", nav: "departments", icon: <Building2 size={16} /> },
-  { path: "/dashboard/rooms", resource: "rooms", nav: "rooms", icon: <Bed size={16} /> },
-  { path: "/dashboard/medications", resource: "medications", nav: "medications", icon: <Package size={16} /> },
-  { path: "/dashboard/inventory", resource: "medications", nav: "inventory", icon: <Package size={16} /> },
-  { path: "/dashboard/alerts", resource: "notifications", nav: "alerts", icon: <Bell size={16} /> },
-  { path: "/dashboard/analytics", resource: "analytics", nav: "analytics", icon: <Activity size={16} /> },
-  { path: "/dashboard/roles", resource: "roles", nav: "roles", icon: <ShieldCheck size={16} /> },
-  { path: "/dashboard/settings", nav: "settings", icon: <Settings size={16} /> },
+const PAGES: { path: string; resource?: string; nav: string; label?: string; icon: React.ReactNode }[] = [
+  { path: "/dashboard", nav: "dashboard", label: "Overview", icon: <Home size={16} /> },
+  { path: "/dashboard/branches", nav: "hospitals", label: "Branch Management", icon: <Building2 size={16} /> },
+  { path: "/dashboard/patients", resource: "patients", nav: "patients", label: "Patient Management", icon: <Users size={16} /> },
+  { path: "/dashboard/doctors", nav: "staff", label: "Doctor Management", icon: <Stethoscope size={16} /> },
+  { path: "/dashboard/appointments", resource: "appointments", nav: "appointments", label: "Appointment Management", icon: <Calendar size={16} /> },
+  { path: "/dashboard/opd", nav: "visits", label: "OPD Consultation Workspace", icon: <Activity size={16} /> },
+  { path: "/dashboard/ipd", nav: "rooms", label: "IPD & Wards", icon: <Bed size={16} /> },
+  { path: "/dashboard/emergency", nav: "alerts", label: "Emergency", icon: <Activity size={16} /> },
+  { path: "/dashboard/tests", resource: "tests", nav: "tests", label: "Laboratory", icon: <FlaskConical size={16} /> },
+  { path: "/dashboard/radiology", nav: "tests", label: "Radiology", icon: <FileText size={16} /> },
+  { path: "/dashboard/medications", resource: "medications", nav: "medications", label: "Pharmacy", icon: <Pill size={16} /> },
+  { path: "/dashboard/surgeries", resource: "surgeries", nav: "surgeries", label: "Operation Theatre", icon: <Scissors size={16} /> },
+  { path: "/dashboard/icu", nav: "rooms", label: "ICU", icon: <HeartPulse size={16} /> },
+  { path: "/dashboard/staff", resource: "staff", nav: "staff", label: "HR & Workforce", icon: <Stethoscope size={16} /> },
+  { path: "/dashboard/departments", resource: "departments", nav: "departments", label: "Departments", icon: <Building2 size={16} /> },
+  { path: "/dashboard/billing", resource: "billing", nav: "billing", label: "Billing & Finance", icon: <FileText size={16} /> },
+  { path: "/dashboard/alerts", resource: "notifications", nav: "alerts", label: "Communication Management", icon: <Bell size={16} /> },
+  { path: "/dashboard/reports", resource: "reports", nav: "reports", label: "Reports & Analytics", icon: <Activity size={16} /> },
+  { path: "/dashboard/audit-logs", nav: "roles", label: "Audit Logs", icon: <ShieldCheck size={16} /> },
+  { path: "/dashboard/settings", nav: "settings", label: "Settings", icon: <Settings size={16} /> },
+  { path: "/portal", nav: "dashboard", label: "Patient Portal", icon: <User size={16} /> },
 ];
 
 export default function CommandPalette({ isOpen, onClose, onLogout, onThemeChange, theme }: CommandPaletteProps) {
@@ -61,13 +64,22 @@ export default function CommandPalette({ isOpen, onClose, onLogout, onThemeChang
   const [found, setFound] = useState<Item[]>([]);
   const [searching, setSearching] = useState(false);
   const listRef = useRef<HTMLUListElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      const id = requestAnimationFrame(() => inputRef.current?.focus());
+
+      return () => cancelAnimationFrame(id);
+    }
+  }, [isOpen]);
 
   const go = (path: string) => () => router.push(path);
 
   // static commands, limited to what this person may open
   const commands = useMemo<Item[]>(() => {
     const pages: Item[] = PAGES.filter((p) => !p.resource || can(`${p.resource}.view`)).map((p) => ({
-      id: `page-${p.path}`, title: t(`navigation.${p.nav}`), icon: p.icon, group: t("command_palette.categories.navigation"), run: go(p.path),
+      id: `page-${p.path}`, title: p.label ?? t(`navigation.${p.nav}`), icon: p.icon, group: t("command_palette.categories.navigation"), run: go(p.path),
     }));
     const actions: Item[] = [];
 
@@ -171,7 +183,7 @@ export default function CommandPalette({ isOpen, onClose, onLogout, onThemeChang
         <div className="flex items-center gap-3 border-b border-divider px-4">
           <Search className="shrink-0 text-foreground-400" size={18} />
           <input
-            autoFocus
+            ref={inputRef}
             aria-label={t("command_palette.title")}
             className="h-14 w-full bg-transparent text-[15px] outline-none placeholder:text-foreground-400"
             placeholder={t("command_palette.placeholder")}
